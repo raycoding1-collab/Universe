@@ -1,5 +1,9 @@
 node_modules/
 dist-web/
 dist/.frames_*
-qa/output/pass*/_clip_frames/
+dist/.segs_*
+dist/*.mp4
+dist/*.mov
+dist/*.wav
+qa/output/
 *.tmp
