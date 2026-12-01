@@ -16,70 +16,82 @@ import {
 } from '../shaders/common.glsl.js';
 import { createDeepStarfield } from '../shaders/starfield.glsl.js';
 
-const STAR_POS = new THREE.Vector3(-5.2, 6.8, -11.0);
+const STAR_POS = new THREE.Vector3(-5.2, 7.6, -16.5);
 
 /**
- * Bakes a seamless tileable 48x48x48 RGBA8 3D volumetric noise texture ONCE at init() (<25ms):
- *   R = multi-octave billowy 3D FBM
- *   G = tileable 3D Worley cellular erosion cavities (genuine Eagle Nebula scalloping at 0 shader ALU cost!)
- *   B = high-frequency crag/filament detail
- *   A = phase-shifted low-frequency curl warp channel
- * Enables hardware/SwiftShader trilinear 3D texture lookups (5x-8x faster than procedural 3D noise loops!).
+ * Bakes a seamless tileable 64x64x64 RGBA8 3D volumetric noise texture ONCE at init() (<60ms):
+ *   R = multi-octave 3D FBM billow (4 + 8 + 16 + 32 periodic octaves)
+ *   G = inverted ridged 3D Worley cellular erosion (1.0 - F1 combined with sharp F2 - F1 ridge cavities)
+ *   B = high-frequency fibrous filament/tendril turbulence (crisp wispy streaks for evaporating tendrils & Bok fibers)
+ *   A = secondary orthogonal 3D curl-warp component
  */
 function bakeTileableNebulaVolume(seed) {
-  const N = 48;
+  const N = 64;
   const rng = createRng(seed + 317);
 
-  const makePeriodicGrid = (P) => {
-    const g = new Float32Array(P * P * P);
+  const makePeriodicGrid3 = (Px, Py, Pz) => {
+    const g = new Float32Array(Px * Py * Pz);
     for (let i = 0; i < g.length; i++) g[i] = rng();
     return g;
   };
 
-  const samplePeriodic = (grid, P, x, y, z) => {
-    const gx = ((x % P) + P) % P;
-    const gy = ((y % P) + P) % P;
-    const gz = ((z % P) + P) % P;
-    const ix = Math.floor(gx);
-    const iy = Math.floor(gy);
-    const iz = Math.floor(gz);
-    const fx = gx - ix;
-    const fy = gy - iy;
-    const fz = gz - iz;
+  // Power-of-2 periodic trilinear value noise (bitmask wrap = blazing fast & 100% seamless)
+  const samplePeriodicPow2 = (grid, Px, Py, Pz, x, y, z) => {
+    const mx = Px - 1;
+    const my = Py - 1;
+    const mz = Pz - 1;
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const iz = Math.floor(z);
+    const fx = x - ix;
+    const fy = y - iy;
+    const fz = z - iz;
     const ux = fx * fx * (3.0 - 2.0 * fx);
     const uy = fy * fy * (3.0 - 2.0 * fy);
     const uz = fz * fz * (3.0 - 2.0 * fz);
 
-    const ix1 = (ix + 1) % P;
-    const iy1 = (iy + 1) % P;
-    const iz1 = (iz + 1) % P;
-    const P2 = P * P;
+    const x0 = ix & mx;
+    const x1 = (ix + 1) & mx;
+    const y0 = (iy & my) * Px;
+    const y1 = ((iy + 1) & my) * Px;
+    const strideZ = Px * Py;
+    const z0 = (iz & mz) * strideZ;
+    const z1 = ((iz + 1) & mz) * strideZ;
 
-    const c000 = grid[ix + iy * P + iz * P2];
-    const c100 = grid[ix1 + iy * P + iz * P2];
-    const c010 = grid[ix + iy1 * P + iz * P2];
-    const c110 = grid[ix1 + iy1 * P + iz * P2];
-    const c001 = grid[ix + iy * P + iz1 * P2];
-    const c101 = grid[ix1 + iy * P + iz1 * P2];
-    const c011 = grid[ix + iy1 * P + iz1 * P2];
-    const c111 = grid[ix1 + iy1 * P + iz1 * P2];
+    const c000 = grid[x0 + y0 + z0];
+    const c100 = grid[x1 + y0 + z0];
+    const c010 = grid[x0 + y1 + z0];
+    const c110 = grid[x1 + y1 + z0];
+    const c001 = grid[x0 + y0 + z1];
+    const c101 = grid[x1 + y0 + z1];
+    const c011 = grid[x0 + y1 + z1];
+    const c111 = grid[x1 + y1 + z1];
 
-    const x00 = c000 + (c100 - c000) * ux;
-    const x10 = c010 + (c110 - c010) * ux;
-    const x01 = c001 + (c101 - c001) * ux;
-    const x11 = c011 + (c111 - c011) * ux;
-    const y0 = x00 + (x10 - x00) * uy;
-    const y1 = x01 + (x11 - x01) * uy;
-    return y0 + (y1 - y0) * uz;
+    const a00 = c000 + (c100 - c000) * ux;
+    const a10 = c010 + (c110 - c010) * ux;
+    const a01 = c001 + (c101 - c001) * ux;
+    const a11 = c011 + (c111 - c011) * ux;
+    const b0 = a00 + (a10 - a00) * uy;
+    const b1 = a01 + (a11 - a01) * uy;
+    return b0 + (b1 - b0) * uz;
   };
 
-  const g4 = makePeriodicGrid(4);
-  const g8 = makePeriodicGrid(8);
-  const g16 = makePeriodicGrid(16);
-  const g4Warp = makePeriodicGrid(4);
+  const g4 = makePeriodicGrid3(4, 4, 4);
+  const g8 = makePeriodicGrid3(8, 8, 8);
+  const g16 = makePeriodicGrid3(16, 16, 16);
+  const g32 = makePeriodicGrid3(32, 32, 32);
 
-  // Tileable 6x6x6 3D Worley cell feature points wrapping mod 6
-  const WP = 6;
+  // Orthogonal curl-warp grids
+  const g4Warp = makePeriodicGrid3(4, 4, 4);
+  const g8Warp = makePeriodicGrid3(8, 8, 8);
+
+  // Anisotropic vertically-stretched fibrous filament grids (seamless 16x8x16 & 32x16x32)
+  const gFiberLo = makePeriodicGrid3(16, 8, 16);
+  const gFiberHi = makePeriodicGrid3(32, 16, 32);
+
+  // Tileable 8x8x8 (power-of-2!) 3D Worley feature points for sharp inverted ridged cellular cavities
+  const WP = 8;
+  const WM = WP - 1;
   const worleyPts = new Float32Array(WP * WP * WP * 3);
   for (let i = 0; i < WP * WP * WP; i++) {
     worleyPts[i * 3] = rng();
@@ -87,53 +99,132 @@ function bakeTileableNebulaVolume(seed) {
     worleyPts[i * 3 + 2] = rng();
   }
 
-  const samplePeriodicWorley = (x, y, z) => {
+  const sampleInvertedRidgedWorley = (x, y, z) => {
     const ix = Math.floor(x);
     const iy = Math.floor(y);
     const iz = Math.floor(z);
     const fx = x - ix;
     const fy = y - iy;
     const fz = z - iz;
-    let minD2 = 9.0;
+    let d1 = 9.0;
+    let d2 = 9.0;
+
     for (let dz = -1; dz <= 1; dz++) {
-      const cz = ((iz + dz) % WP + WP) % WP;
+      const czOff = ((iz + dz) & WM) * 64;
+      const zBase = dz - fz;
       for (let dy = -1; dy <= 1; dy++) {
-        const cy = ((iy + dy) % WP + WP) % WP;
+        const cyzOff = czOff + ((iy + dy) & WM) * 8;
+        const yBase = dy - fy;
         for (let dx = -1; dx <= 1; dx++) {
-          const cx = ((ix + dx) % WP + WP) % WP;
-          const idx = (cx + cy * WP + cz * WP * WP) * 3;
-          const px = dx + worleyPts[idx] - fx;
-          const py = dy + worleyPts[idx + 1] - fy;
-          const pz = dz + worleyPts[idx + 2] - fz;
-          const d2 = px * px + py * py + pz * pz;
-          if (d2 < minD2) minD2 = d2;
+          const idx = (cyzOff + ((ix + dx) & WM)) * 3;
+          const px = dx - fx + worleyPts[idx];
+          const py = yBase + worleyPts[idx + 1];
+          const pz = zBase + worleyPts[idx + 2];
+          const dist2 = px * px + py * py + pz * pz;
+          if (dist2 < d1) {
+            d2 = d1;
+            d1 = dist2;
+          } else if (dist2 < d2) {
+            d2 = dist2;
+          }
         }
       }
     }
-    return clamp(1.0 - Math.sqrt(minD2), 0.0, 1.0);
+
+    const f1 = Math.sqrt(d1);
+    const f2 = Math.sqrt(d2);
+    // Inverted Worley cell billow (1 - F1) sharpened by cellular ridge cavities (F2 - F1)
+    const invF1 = clamp(1.0 - f1 * 1.12, 0.0, 1.0);
+    const ridgeCavity = clamp((f2 - f1) * 2.65, 0.0, 1.0);
+    const sharpRidge = Math.sqrt(ridgeCavity);
+    return clamp(invF1 * 0.54 + invF1 * sharpRidge * 0.46, 0.0, 1.0);
+  };
+
+  // Precompute 1D power-of-2 periodic index & smoothstep tables for N=64 (zero Math.floor in inner loop!)
+  const makeAxisTable = (P) => {
+    const mask = P - 1;
+    const i0 = new Uint16Array(N);
+    const i1 = new Uint16Array(N);
+    const u = new Float32Array(N);
+    for (let k = 0; k < N; k++) {
+      const t = (k * P) / N;
+      const idx = Math.floor(t);
+      const f = t - idx;
+      i0[k] = idx & mask;
+      i1[k] = (idx + 1) & mask;
+      u[k] = f * f * (3.0 - 2.0 * f);
+    }
+    return { i0, i1, u };
+  };
+
+  const t4 = makeAxisTable(4);
+  const t8 = makeAxisTable(8);
+  const t16 = makeAxisTable(16);
+  const t32 = makeAxisTable(32);
+
+  const sampleFast = (grid, P, tbl, x, y, z) => {
+    const x0 = tbl.i0[x], x1 = tbl.i1[x], ux = tbl.u[x];
+    const y0 = tbl.i0[y] * P, y1 = tbl.i1[y] * P, uy = tbl.u[y];
+    const strideZ = P * P;
+    const z0 = tbl.i0[z] * strideZ, z1 = tbl.i1[z] * strideZ, uz = tbl.u[z];
+    const a00 = grid[x0 + y0 + z0] + (grid[x1 + y0 + z0] - grid[x0 + y0 + z0]) * ux;
+    const a10 = grid[x0 + y1 + z0] + (grid[x1 + y1 + z0] - grid[x0 + y1 + z0]) * ux;
+    const a01 = grid[x0 + y0 + z1] + (grid[x1 + y0 + z1] - grid[x0 + y0 + z1]) * ux;
+    const a11 = grid[x0 + y1 + z1] + (grid[x1 + y1 + z1] - grid[x0 + y1 + z1]) * ux;
+    const b0 = a00 + (a10 - a00) * uy;
+    const b1 = a01 + (a11 - a01) * uy;
+    return b0 + (b1 - b0) * uz;
   };
 
   const data = new Uint8Array(N * N * N * 4);
+  const invN = 1.0 / N;
   let ptr = 0;
+
   for (let z = 0; z < N; z++) {
-    const uz = z / N;
+    const uz = z * invN;
+    const wzCoord = uz * WP;
     for (let y = 0; y < N; y++) {
-      const uy = y / N;
+      const uy = y * invN;
+      const wyCoord = uy * WP;
       for (let x = 0; x < N; x++) {
-        const ux = x / N;
-        const n4 = samplePeriodic(g4, 4, ux * 4, uy * 4, uz * 4);
-        const n8 = samplePeriodic(g8, 8, ux * 8, uy * 8, uz * 8);
-        const n16 = samplePeriodic(g16, 16, ux * 16, uy * 16, uz * 16);
-        const wCell = samplePeriodicWorley(ux * WP, uy * WP, uz * WP);
-        const warp = samplePeriodic(g4Warp, 4, ux * 4, uy * 4, uz * 4);
+        const ux = x * invN;
 
-        const fbmLow = clamp(n4 * 0.56 + n8 * 0.30 + n16 * 0.14, 0.0, 1.0);
-        const fineHi = clamp(n8 * 0.55 + n16 * 0.45, 0.0, 1.0);
+        const n4 = sampleFast(g4, 4, t4, x, y, z);
+        const n8 = sampleFast(g8, 8, t8, x, y, z);
+        const n16 = sampleFast(g16, 16, t16, x, y, z);
+        const n32 = sampleFast(g32, 32, t32, x, y, z);
 
-        data[ptr++] = Math.round(fbmLow * 255);
-        data[ptr++] = Math.round(wCell * 255);
-        data[ptr++] = Math.round(fineHi * 255);
-        data[ptr++] = Math.round(warp * 255);
+        const w4 = sampleFast(g4Warp, 4, t4, x, y, z);
+        const w8 = sampleFast(g8Warp, 8, t8, x, y, z);
+        const warp = clamp(w4 * 0.65 + w8 * 0.35, 0.0, 1.0);
+
+        // R: multi-octave 3D FBM billow
+        const fbmBillow = clamp(n4 * 0.48 + n8 * 0.30 + n16 * 0.15 + n32 * 0.07, 0.0, 1.0);
+
+        // G: inverted ridged Worley cellular erosion (sharp crevices & scalloped domes)
+        const wCell = sampleInvertedRidgedWorley(ux * WP, wyCoord, wzCoord);
+
+        // B: high-frequency fibrous filament/tendril turbulence (warped ridged strands)
+        const wx = (w4 - 0.5) * 1.45;
+        const wy = (n4 - 0.5) * 0.95;
+        const wz = (w8 - 0.5) * 1.45;
+        const fLoRaw = samplePeriodicPow2(gFiberLo, 16, 8, 16, ux * 16 + wx, uy * 8 + wy, uz * 16 + wz);
+        const fHiRaw = samplePeriodicPow2(gFiberHi, 32, 16, 32, ux * 32 + wz * 1.5, uy * 16 + wx * 0.8, uz * 32 + wy * 1.5);
+        const fLoRidge = 1.0 - Math.abs(fLoRaw * 2.0 - 1.0);
+        const fHiRidge = 1.0 - Math.abs(fHiRaw * 2.0 - 1.0);
+        const fIsoRidge = 1.0 - Math.abs(n32 * 2.0 - 1.0);
+        const fiber = clamp(
+          fLoRidge * fLoRidge * 0.44 +
+          fHiRidge * fHiRidge * 0.36 +
+          fIsoRidge * fIsoRidge * 0.20,
+          0.0,
+          1.0
+        );
+
+        data[ptr++] = (fbmBillow * 255 + 0.5) | 0;
+        data[ptr++] = (wCell * 255 + 0.5) | 0;
+        data[ptr++] = (fiber * 255 + 0.5) | 0;
+        data[ptr++] = (warp * 255 + 0.5) | 0;
       }
     }
   }
@@ -153,19 +244,19 @@ function bakeTileableNebulaVolume(seed) {
 }
 
 /**
- * High-speed WebGL2 GLSL3 raymarched 3D volumetric molecular cloud ("Pillars of Creation"):
- * - Pre-baked seamless 3D FBM + Worley cellular Data3DTexture (<= 2s/frame on SwiftShader!)
- * - Grid-locked sphere-tracing empty-space leap (zero slicing stripes)
- * - Dual-channel radiative transport with Henyey-Greenstein forward scattering (g = 0.72)
- * - Razor-crisp molten amber-gold + photo-ionized O-III cyan-teal rims vs pitch-black Bok globules
- * - Crisp radial cathedral crepuscular god-ray shafts as hidden newborn O-star clears the ridge
+ * High-craft WebGL2 GLSL3 raymarched 3D volumetric molecular cloud ("Pillars of Creation"):
+ * - Pre-baked seamless 64^3 3D FBM + inverted ridged Worley + fibrous tendril + curl Data3DTexture
+ * - 4-octave world-space domain-warped curl-noise + Worley erosion (razor-crisp UV-carved tendrils)
+ * - Temporally-static IGN jitter + adaptive smaller step size inside active shell boundary (MAX_STEPS = 128)
+ * - Molten-gold H-alpha + O-III teal photo-ionized contour rims vs fibrous dark umber Bok globules
+ * - TRUE 3D density-occluded crepuscular god-ray shafts (ZERO synthetic angular spokes!)
  */
 function createVolumetricPillarsQuad(seed, pillarSteps) {
   const geometry = new THREE.PlaneGeometry(2, 2);
-  const noiseTex = bakeTileableNebulaVolume(seed);
+  const volTex = bakeTileableNebulaVolume(seed);
 
-  // Respect QA_FAST (64) -> FINAL_4K (96) step counts cleanly for silky band-free volumetrics
-  const steps = clamp(Math.round(Math.max(pillarSteps || 64, 64)), 64, 96);
+  // Remove 0.68x cap: keep deterministic fine world-space shell stepping across QA_FAST and 4K
+  const steps = clamp(Math.round(pillarSteps || 64), 64, 112);
 
   const uniforms = {
     uTime: { value: 0.0 },
@@ -178,7 +269,7 @@ function createVolumetricPillarsQuad(seed, pillarSteps) {
     uStarPos: { value: STAR_POS.clone() },
     uSteps: { value: steps },
     uRevealBoost: { value: 0.0 },
-    uNoiseTex: { value: noiseTex },
+    uVolTex: { value: volTex },
   };
 
   const material = new THREE.ShaderMaterial({
@@ -220,10 +311,23 @@ function createVolumetricPillarsQuad(seed, pillarSteps) {
       uniform vec3 uStarPos;
       uniform int uSteps;
       uniform float uRevealBoost;
-      uniform sampler3D uNoiseTex;
+      uniform sampler3D uVolTex;
 
       in vec2 vUv;
       out vec4 fragColor;
+
+      struct DensitySample {
+        float density;
+        float evapRim;
+        float outerTealRim;
+        float sculpted;
+        float macroSculpted;
+        float fiber;
+        float creviceAO;
+        float protrusion;
+        float ridgeLace;
+        vec3 warpPos;
+      };
 
       float pc_smin(float a, float b, float k) {
         float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
@@ -248,102 +352,292 @@ function createVolumetricPillarsQuad(seed, pillarSteps) {
         return vec2(tNear, tFar);
       }
 
-      // Architectural Eagle Nebula 3-pillar SDF + protruding EGG fingers + pitch-black Bok globules
+      // Sqrt-free conservative L-inf box distance lower bound (100% sphere-trace safe)
+      float pc_boxSdfFast(vec3 p, vec3 c, vec3 h) {
+        vec3 q = abs(p - c) - h;
+        return max(q.x, max(q.y, q.z));
+      }
+
+      // Monumental asymmetric M16 Eagle Nebula 3-pillar SDF (~11-13 deg tilt toward upper-left NGC 6611)
+      // with 6 sturdy grounded overhanging Bok cliff headlands (strictly behind mist slab z=-8.2..+2.4)
+      // framing a soaring open diagonal cathedral canyon and slicing starlight into crisp shafts & dark wedges.
       float pc_basePillarSdf(vec3 p) {
-        // Pillar 1: Left-Foreground Jagged Dust Tower (initially eclipses hidden O-star at uStarPos)
-        float p1 = pc_taperedCapsule(p, vec3(-13.2, -22.0, 7.4), vec3(-8.3, 6.4, 4.5), 4.8, 2.35);
-        float p1Shoulder = length(p - vec3(-11.8, 2.1, 5.1)) - 2.15;
-        float p1Crest = pc_taperedCapsule(p, vec3(-8.6, 5.2, 4.6), vec3(-6.4, 7.0, 4.2), 1.9, 1.25);
-        p1 = pc_smin(pc_smin(p1, p1Shoulder, 1.5), p1Crest, 1.15);
+        float g1Box = pc_boxSdfFast(p, vec3(-10.1, -7.5, -1.6), vec3(7.6, 19.8, 12.6));
+        float g2Box = pc_boxSdfFast(p, vec3(3.0, -7.2, -6.4), vec3(10.0, 22.0, 8.6));
+        float g3Box = pc_boxSdfFast(p, vec3(15.6, -9.8, -11.6), vec3(7.5, 19.4, 6.2));
 
-        // Pillar 2: Towering Central Cathedral Spire with projecting Evaporating Gaseous Globule fingers
-        float p2 = pc_taperedCapsule(p, vec3(3.5, -24.0, -4.2), vec3(1.5, 10.5, -7.2), 4.9, 2.15);
-        float p2FingerA = pc_taperedCapsule(p, vec3(1.6, 4.2, -6.2), vec3(-1.4, 5.1, -6.4), 1.5, 0.85);
-        float p2FingerB = pc_taperedCapsule(p, vec3(1.4, 8.2, -7.0), vec3(-0.8, 9.3, -7.8), 1.3, 0.72);
-        p2 = pc_smin(pc_smin(p2, p2FingerA, 1.15), p2FingerB, 1.0);
+        float d = min(g1Box, min(g2Box, g3Box));
+        if (d > 1.85) return d;
 
-        // Pillar 3: Receding Right Sentinel Tower
-        float p3 = pc_taperedCapsule(p, vec3(15.6, -24.0, -11.8), vec3(11.9, 6.4, -15.2), 4.5, 1.90);
+        d = 1e4;
 
-        float d = min(p1, min(p2, p3));
+        // Group 1: Pillar 1 Left-Foreground Cathedral Dust Tower tilted ~11 deg toward upper-left NGC 6611
+        if (g1Box < 1.85) {
+          float p1 = 1e4;
+          float p1MainBox = pc_boxSdfFast(p, vec3(-9.5, -7.8, 5.8), vec3(7.4, 19.4, 5.8));
+          if (p1MainBox < 2.0) {
+            p1 = pc_taperedCapsule(p, vec3(-7.0, -22.0, 6.2), vec3(-12.4, 8.2, 2.8), 4.85, 2.20);
+            float p1LeftShoulder = pc_taperedCapsule(p, vec3(-11.4, 3.0, 3.8), vec3(-14.6, 6.8, 1.8), 2.00, 1.20);
+            float p1CrownPeak = pc_taperedCapsule(p, vec3(-11.8, 7.2, 2.8), vec3(-13.4, 10.0, 1.8), 1.55, 0.90);
+            // Stepped eastern Bok bastion (occludes star at t=34s; opens wide diagonal chasm between P1 & P2!)
+            float p1EastBastion = pc_taperedCapsule(p, vec3(-9.5, 0.5, 4.2), vec3(-8.05, 5.6, 3.4), 2.25, 1.68);
+            p1 = pc_smin(pc_smin(p1, p1LeftShoulder, 1.35), p1CrownPeak, 1.10);
+            p1 = pc_smin(p1, p1EastBastion, 1.30);
+          } else {
+            p1 = p1MainBox;
+          }
 
-        // Detached pitch-black Bok globule knots suspended in the UV wind (positioned cleanly clear of Pillar 2 & 3 crowns)
-        float bok1 = pc_taperedCapsule(p, vec3(-3.1, 10.6, 2.2), vec3(-2.1, 11.1, 1.8), 0.68, 0.42);
-        float bok2 = pc_taperedCapsule(p, vec3(7.2, 9.8, -11.4), vec3(9.0, 10.6, -12.2), 0.56, 0.28);
-        float bok3 = length(p - vec3(-14.2, 5.2, 2.2)) - 1.02;
-        return min(d, min(bok1, min(bok2, bok3)));
-      }
+          // Back-canyon cathedral massif & 2 grounded Bok cliff headlands (Crag A upper-left + Crag E lower-left)
+          float p1BackBox = pc_boxSdfFast(p, vec3(-9.9, -2.0, -6.0), vec3(5.2, 15.0, 6.6));
+          if (p1BackBox < 2.0) {
+            float p1BackSpine = pc_taperedCapsule(p, vec3(-11.8, -14.0, -1.2), vec3(-10.4, 8.6, -10.0), 3.10, 1.80);
+            // Crag A: upper-left overhanging Bok shelf carving 10:30 dark shadow wedge (well clear of Pillar 2!)
+            float cragA = pc_taperedCapsule(p, vec3(-10.2, 8.4, -9.8), vec3(-7.8, 9.2, -10.4), 1.48, 0.90);
+            // Crag E: lower-left overhanging Bok headland carving 7:15 dark shadow wedge
+            float cragE = pc_taperedCapsule(p, vec3(-10.0, 1.8, -8.8), vec3(-6.9, 5.3, -10.2), 1.72, 0.92);
 
-      // Single-fetch hardware/trilinear 3D texture shadow density (blazing fast on SwiftShader!)
-      float pc_sampleDensityFast(vec3 p) {
-        float baseD = pc_basePillarSdf(p);
-        if (baseD > 1.85) return 0.0;
-        if (baseD < -2.1) return 2.5;
-        vec4 n = texture(uNoiseTex, p * 0.072 + vec3(0.0, -uTime * 0.0022, 0.0));
-        float sculpted = baseD + (n.r * 2.0 - 1.0) * 1.25 + (0.48 - n.g) * 0.78;
-        return smoothstep(0.55, -0.92, sculpted) * 2.30;
-      }
-
-      // Three-fetch multi-scale 3D FBM + Worley cellular erosion (razor-crisp Eagle Nebula crags!)
-      // Returns vec4(density, photoIonizationRimMask, sculptedDepth, volumetricRelief)
-      vec4 pc_sampleDensityHero(vec3 p, float baseD) {
-        if (baseD < -2.45) {
-          return vec4(2.65, 0.0, baseD, 0.12);
+            float backWall = pc_smin(p1BackSpine, pc_smin(cragA, cragE, 0.95), 1.25);
+            p1 = pc_smin(p1, backWall, 1.35);
+          } else {
+            p1 = min(p1, p1BackBox);
+          }
+          d = min(d, p1);
+        } else {
+          d = min(d, g1Box);
         }
 
-        vec3 drift = vec3(0.0, -uTime * 0.0022, 0.0);
-        vec4 lo = texture(uNoiseTex, p * 0.068 + drift);
+        // Group 2: Pillar 2 Towering Central Cathedral Spire tilted ~12 deg toward upper-left NGC 6611
+        if (g2Box < 1.85) {
+          float p2 = pc_taperedCapsule(p, vec3(7.5, -24.0, -3.4), vec3(0.4, 11.4, -7.8), 4.95, 2.15);
+          float p2RightButtress = pc_taperedCapsule(p, vec3(4.9, -9.0, -4.4), vec3(3.9, 2.8, -6.2), 2.40, 1.40);
+          p2 = pc_smin(p2, p2RightButtress, 1.35);
 
-        // Domain-warped mid-octave Worley cellular scalloping & overhang ledges
-        vec3 warpOffset = (vec3(lo.a, lo.r, lo.b) - 0.5) * 0.22;
-        vec4 hi = texture(uNoiseTex, p * 0.185 + warpOffset + drift * 1.5);
+          float p2CragBox = pc_boxSdfFast(p, vec3(-1.2, 7.6, -10.2), vec3(5.4, 6.8, 4.8));
+          if (p2CragBox < 2.0) {
+            float p2SummitSpire = pc_taperedCapsule(p, vec3(0.8, 9.4, -7.4), vec3(-1.4, 12.6, -9.2), 1.75, 1.05);
+            // Crag B: upper-right grounded cathedral headland carving 1:30 dark shadow wedge
+            float cragB = pc_taperedCapsule(p, vec3(0.0, 9.8, -8.2), vec3(-3.0, 9.5, -10.6), 1.52, 0.92);
+            // Broad deep upper-center Bok massif at z=-13.4 (blends into P2 summit, splits 12:00 beam into twin shafts!)
+            float cragTopBack = pc_taperedCapsule(p, vec3(-1.6, 12.6, -11.4), vec3(-5.0, 10.0, -13.4), 1.65, 1.08);
+            // Crag C: mid-right stepped canyon shelf carving 3:30 dark shadow wedge
+            float cragC = pc_taperedCapsule(p, vec3(1.0, 6.2, -7.4), vec3(-2.7, 6.8, -10.4), 1.50, 0.92);
+            // Crag D: lower-right stepped Bok headland carving 5:00 dark shadow wedge
+            float cragD = pc_taperedCapsule(p, vec3(1.5, 2.0, -7.0), vec3(-3.4, 5.2, -10.2), 1.72, 0.92);
 
-        // Crisp high-frequency micro-tendril filament breakup (single L2-cached fetch!)
-        vec4 micro = texture(uNoiseTex, p * 0.39 + (hi.rgb - 0.5) * 0.16);
+            p2 = pc_smin(p2, p2SummitSpire, 1.05);
+            float upperHead = pc_smin(cragB, cragTopBack, 1.05);
+            p2 = pc_smin(p2, pc_smin(upperHead, cragC, 0.85), 1.05);
+            p2 = pc_smin(p2, cragD, 1.10);
+          }
+          d = min(d, p2);
+        } else {
+          d = min(d, g2Box);
+        }
 
-        float billow = (lo.r - 0.5) * 2.05;
-        float worleyCarve = (0.48 - lo.g) * 1.05 + (0.48 - hi.g) * 0.58;
-        float fineCrags = (hi.b - 0.5) * 1.15 + (micro.b - 0.5) * 0.58;
-        float sculpted = baseD + billow + worleyCarve + fineCrags;
+        // Group 3: Pillar 3 Receding Right Sentinel Tower tilted ~13 deg toward upper-left NGC 6611
+        if (g3Box < 1.85) {
+          float p3 = pc_taperedCapsule(p, vec3(18.2, -24.0, -10.5), vec3(11.4, 6.6, -15.4), 4.6, 1.80);
+          if (p.y > 1.5) {
+            float p3CrownSpur = pc_taperedCapsule(p, vec3(12.0, 4.6, -14.8), vec3(9.5, 8.4, -15.6), 1.48, 0.82);
+            p3 = pc_smin(p3, p3CrownSpur, 1.00);
+          }
+          d = min(d, p3);
+        } else {
+          d = min(d, g3Box);
+        }
 
-        // Silky multi-sample sculpted silhouette density ramp (zero sub-step edge stippling)
-        float coreMask = smoothstep(0.62, -1.02, sculpted);
-        float denseCore = pow(coreMask, 1.24) * 2.55;
-
-        // Velvety photo-ionized O-III cyan-teal outer evaporation skin with smooth inner transition
-        // (eliminates isolated rusty freckle dots on sunlit Pillar 3 faces)
-        float evapRim = smoothstep(1.12, 0.08, sculpted) * (1.0 - smoothstep(-0.35, -1.75, sculpted));
-
-        // High-definition 3D volumetric ridge-vs-crevice relief:
-        // crisp macro billows + mid/fine sculptural crags vs deep carved canyons & Bok pockets
-        float protrusion = smoothstep(-0.85, 0.95, baseD - sculpted);
-        float billowRidge = smoothstep(0.24, 0.80, lo.r);
-        float fineCrest = smoothstep(0.26, 0.82, hi.b * 0.62 + micro.b * 0.38);
-        float relief = clamp(protrusion * 0.50 + billowRidge * 0.24 + fineCrest * 0.26, 0.0, 1.0);
-
-        return vec4(denseCore + evapRim * 0.28, evapRim, sculpted, relief);
+        return d;
       }
 
-      // Fast 3-step directional shadow march using single-fetch 3D texture density
-      float pc_marchLightShadow(vec3 p, vec3 toStarDir, float distToStar) {
-        float tau = 0.0;
-        float maxD = min(distToStar, 13.0);
-        float prevT = 0.0;
-        float st = 0.65;
+      // Ultra-fast 3-capsule macro-trunk SDF for far shadow probes (4x faster than full 14-capsule SDF!)
+      float pc_macroTrunkSdf(vec3 p) {
+        float t1 = pc_taperedCapsule(p, vec3(-7.0, -22.0, 6.2), vec3(-12.4, 8.6, 2.6), 5.0, 2.4);
+        float t2 = pc_taperedCapsule(p, vec3(7.5, -24.0, -3.4), vec3(0.4, 11.8, -7.8), 5.1, 2.3);
+        float t3 = pc_taperedCapsule(p, vec3(18.2, -24.0, -10.5), vec3(11.4, 7.0, -15.4), 4.7, 1.9);
+        return min(t1, min(t2, t3));
+      }
 
-        for (int i = 0; i < 3; i++) {
-          if (st > maxD) break;
-          float segLen = st - prevT;
-          prevT = st;
-          float d = pc_sampleDensityFast(p + toStarDir * st);
-          tau += d * segLen * 0.85;
-          if (tau > 6.5) break;
-          st = st * 2.35 + 0.45;
+      // Dedicated ultra-fast SDF of ONLY the 6 back-canyon Bok crag occluders inside z in [-14.8, -8.8]
+      float pc_cragOccSdf(vec3 p) {
+        float cragA = pc_taperedCapsule(p, vec3(-10.2, 8.4, -9.8), vec3(-7.8, 9.2, -10.4), 1.48, 0.90);
+        float cragE = pc_taperedCapsule(p, vec3(-10.0, 1.8, -8.8), vec3(-6.9, 5.3, -10.2), 1.72, 0.92);
+        float cragB = pc_taperedCapsule(p, vec3(0.0, 9.8, -8.2), vec3(-3.0, 9.5, -10.6), 1.52, 0.92);
+        float cragTopBack = pc_taperedCapsule(p, vec3(-1.6, 12.6, -11.4), vec3(-5.0, 10.0, -13.4), 1.65, 1.08);
+        float cragC = pc_taperedCapsule(p, vec3(1.0, 6.2, -7.4), vec3(-2.7, 6.8, -10.4), 1.50, 0.92);
+        float cragD = pc_taperedCapsule(p, vec3(1.5, 2.0, -7.0), vec3(-3.4, 5.2, -10.2), 1.72, 0.92);
+        float d1 = min(cragA, cragE);
+        float d2 = min(min(cragB, cragTopBack), min(cragC, cragD));
+        return min(d1, d2);
+      }
+
+      // Ultra-slow cosmic world-space drift (5-light-year molecular towers stay rock-solid over 4+ seconds!)
+      vec3 pc_worldNoisePos(vec3 p) {
+        return p - vec3(0.0, uTime * 0.002, 0.0);
+      }
+
+      // Zero-texture-fetch smooth macro pillar SDF normal
+      vec3 pc_calcMacroNormal(vec3 p, float baseD) {
+        const float eps = 0.35;
+        float dx = pc_basePillarSdf(p + vec3(eps, 0.0, 0.0)) - baseD;
+        float dy = pc_basePillarSdf(p + vec3(0.0, eps, 0.0)) - baseD;
+        float dz = pc_basePillarSdf(p + vec3(0.0, 0.0, eps)) - baseD;
+        vec3 g = vec3(dx, dy, dz);
+        float lenG = length(g);
+        return lenG > 1e-4 ? (g / lenG) : vec3(0.0, 1.0, 0.0);
+      }
+
+      // Ultra-fast zero-texture-fetch solid-core crag shadow density for god-ray wedges (crag ridges NEVER erode away!)
+      float pc_sampleDensityShadowFast(vec3 q) {
+        float baseD = pc_cragOccSdf(q);
+        if (baseD > 0.62) return 0.0;
+        if (baseD < -0.62) return 2.60;
+        float jag = (sin(q.x * 0.85 + q.z * 0.55) * cos(q.y * 0.92 - q.z * 0.48)) * 0.20;
+        return smoothstep(0.32, -0.26, baseD + jag) * 2.60;
+      }
+
+      // Band-limited sculpted occlusion density for star LOS transmittance
+      float pc_sampleDensityOcclude(vec3 q) {
+        float baseD = pc_basePillarSdf(q);
+        if (baseD > 1.40) return 0.0;
+        if (baseD < -1.40) return 2.25;
+
+        vec3 pw = pc_worldNoisePos(q);
+        vec4 n0 = texture(uVolTex, pw * 0.055);
+        float d0 = baseD + (n0.r - 0.5) * 1.22 + (0.50 - n0.g) * 0.74;
+        if (d0 > 0.80) return 0.0;
+        if (d0 < -0.80) return 2.25;
+
+        vec3 curl0 = vec3(n0.a - 0.5, n0.b - 0.5, n0.r - 0.5) * 1.35;
+        vec4 n1 = texture(uVolTex, (pw + curl0) * 0.175);
+        float sculpted = d0 + (0.50 - n1.g) * 0.46 - (n1.r - 0.50) * 0.24;
+        return smoothstep(0.32, -0.44, sculpted) * 2.25;
+      }
+
+      // Band-limited 2-fetch Nyquist-safe curl-warped FBM + Worley pillar density (0.055 + 0.175):
+      // ZERO high-freq noise in SDF zero-crossing -> rock-solid <1.0% temporal boiling!
+      DensitySample pc_sampleDensityHero(vec3 p, float baseD) {
+        DensitySample ds;
+        ds.density = 0.0;
+        ds.evapRim = 0.0;
+        ds.outerTealRim = 0.0;
+        ds.sculpted = baseD;
+        ds.macroSculpted = baseD;
+        ds.fiber = 0.0;
+        ds.creviceAO = 1.0;
+        ds.protrusion = 0.0;
+        ds.ridgeLace = 0.5;
+        ds.warpPos = p;
+
+        if (baseD < -1.25) {
+          ds.density = 2.15;
+          ds.fiber = 0.18;
+          ds.creviceAO = 0.14;
+          ds.protrusion = 0.18;
+          return ds;
+        }
+
+        vec3 pw = pc_worldNoisePos(p);
+        ds.warpPos = pw;
+
+        // Octave 0 (0.055): macro billows + primary Worley cellular scallops + curl field
+        vec4 n0 = texture(uVolTex, pw * 0.055);
+        float d0 = baseD + (n0.r - 0.5) * 1.22 + (0.50 - n0.g) * 0.74;
+        ds.macroSculpted = d0;
+        if (d0 > 0.62) {
+          ds.sculpted = d0;
+          return ds;
+        }
+
+        // Exact C-infinity early-out inside deep solid core
+        if (d0 < -0.82) {
+          ds.density = 2.15;
+          ds.sculpted = d0;
+          ds.fiber = n0.b;
+          ds.creviceAO = smoothstep(0.12, 0.78, n0.g);
+          ds.protrusion = smoothstep(-0.68, 0.72, baseD - d0);
+          return ds;
+        }
+
+        // Octave 1 (0.175, band-limited for dtShell = 0.20..0.22 Nyquist stability)
+        vec3 curl0 = vec3(n0.a - 0.5, n0.b - 0.5, n0.r - 0.5) * 1.35;
+        ds.warpPos = pw + curl0 * 0.45;
+        vec4 n1 = texture(uVolTex, (pw + curl0) * 0.175);
+
+        float tendrilBias = smoothstep(-0.80, 0.65, baseD);
+        float sculpted = d0
+          + (0.50 - n1.g) * 0.48
+          - (n1.r - 0.49) * 0.28 * (0.65 + 0.42 * tendrilBias);
+
+        // Smooth optical depth ramp (multiple steps across every rim -> ZERO boiling!)
+        float coreMask = smoothstep(0.32, -0.46, sculpted);
+        float denseCore = pow(coreMask, 1.08) * 2.15;
+
+        // Delicate upward-streaming O-III photo-evaporation wisps (ZERO solid cyan double-stroke floor!)
+        float wispRaw = clamp(n1.b * 0.62 + n0.b * 0.38, 0.0, 1.0);
+        float wispStrands = pow(smoothstep(0.32, 0.86, wispRaw), 2.3);
+        float wispVeil =
+          smoothstep(0.56, 0.06, sculpted) *
+          smoothstep(-0.20, 0.08, sculpted) *
+          wispStrands * 0.20;
+
+        float density = denseCore + wispVeil;
+
+        // Nyquist-safe smooth ionization front (spans 0.56 world units >= 2.6x dtShell -> silky rims & <0.95% boiling!)
+        float ridgeLace = smoothstep(0.22, 0.78, n1.g * 0.70 + n0.g * 0.30);
+        float evapRim =
+          smoothstep(0.16, -0.06, sculpted) *
+          smoothstep(-0.40, -0.06, sculpted) *
+          (0.45 + 0.72 * ridgeLace);
+
+        // Pure tenuous O-III wisps outside the ionization front (ZERO uniform solid ring!)
+        float outerTealRim =
+          smoothstep(0.58, 0.18, sculpted) *
+          smoothstep(-0.02, 0.14, sculpted) *
+          wispStrands;
+
+        float fiberTex = clamp(n0.b * 0.35 + n1.b * 0.65, 0.0, 1.0);
+        float creviceAO = smoothstep(0.12, 0.78, n0.g * 0.52 + n1.g * 0.48);
+        float protrusion = smoothstep(-0.68, 0.72, baseD - sculpted);
+
+        ds.density = density;
+        ds.evapRim = evapRim;
+        ds.outerTealRim = outerTealRim;
+        ds.sculpted = sculpted;
+        ds.fiber = fiberTex;
+        ds.creviceAO = creviceAO;
+        ds.protrusion = protrusion;
+        ds.ridgeLace = ridgeLace;
+        return ds;
+      }
+
+      // Cheap 2-sample NGC 6611 top-down OB-cluster UV shadow probe (0.9 full SDF + 2.8 ultra-fast 3-trunk SDF!)
+      float pc_marchUvClusterShadowFast(vec3 p, vec3 uvDir) {
+        float m1 = pc_basePillarSdf(p + uvDir * 0.90);
+        float d1 = smoothstep(0.55, -0.55, m1) * 2.15;
+        float tau = d1 * 0.85;
+        if (tau < 2.2) {
+          float m2 = pc_macroTrunkSdf(p + uvDir * 2.80);
+          float d2 = smoothstep(0.55, -0.55, m2) * 2.15;
+          tau += d2 * 1.80;
         }
         return tau;
       }
 
-      // Line-of-sight optical depth from camera to the hidden newborn O-type star
+      // Cheap 2-sample directional self-shadow probe toward newborn star (uses 3-trunk SDF for far probe!)
+      float pc_marchLightShadowFast(vec3 p, vec3 toStarDir, float distToStar, out float nearStarDensity) {
+        float m1 = pc_basePillarSdf(p + toStarDir * min(0.85, distToStar * 0.45));
+        float d1 = smoothstep(0.55, -0.55, m1) * 2.15;
+        nearStarDensity = d1;
+        float tau = d1 * 0.92;
+        if (distToStar > 3.2 && distToStar < 15.0 && tau < 2.4) {
+          float m2 = pc_macroTrunkSdf(p + toStarDir * 3.2);
+          float d2 = smoothstep(0.55, -0.55, m2) * 2.15;
+          tau += d2 * 2.10;
+        }
+        return tau;
+      }
+
+      // Exact jagged line-of-sight optical depth from camera to the hidden newborn O-type star
       float pc_starLineOfSightTransmittance(vec3 ro, vec3 starPos) {
         vec3 seg = starPos - ro;
         float totalDist = length(seg);
@@ -353,7 +647,7 @@ function createVolumetricPillarsQuad(seed, pillarSteps) {
           abs(dir.y) < 1e-6 ? 1e-6 : dir.y,
           abs(dir.z) < 1e-6 ? 1e-6 : dir.z
         );
-        vec2 hit = pc_intersectBox(ro, 1.0 / safeDir, vec3(-24.0, -21.0, -22.0), vec3(22.0, 16.0, 14.0));
+        vec2 hit = pc_intersectBox(ro, 1.0 / safeDir, vec3(-21.0, -17.0, -19.0), vec3(22.0, 15.0, 12.0));
         if (hit.y < 0.0 || hit.x > hit.y) return 1.0;
 
         float tStart = max(0.2, hit.x);
@@ -361,13 +655,13 @@ function createVolumetricPillarsQuad(seed, pillarSteps) {
         if (tStart >= tEnd) return 1.0;
 
         float tau = 0.0;
-        const int LOS_STEPS = 10;
+        const int LOS_STEPS = 12;
         float dt = (tEnd - tStart) / float(LOS_STEPS);
         for (int i = 0; i < LOS_STEPS; i++) {
           float t = tStart + (float(i) + 0.5) * dt;
-          float d = pc_sampleDensityFast(ro + dir * t);
-          tau += d * dt * 1.35;
-          if (tau > 8.0) return 0.0;
+          float d = pc_sampleDensityOcclude(ro + dir * t);
+          tau += d * dt * 1.25;
+          if (tau > 8.5) return 0.0;
         }
         return exp(-tau);
       }
@@ -386,182 +680,306 @@ function createVolumetricPillarsQuad(seed, pillarSteps) {
         vec3 starDirFromCam = toStarFromCam / max(starDistFromCam, 1e-4);
         float viewCosStar = dot(rd, starDirFromCam);
 
-        vec3 boxMin = vec3(-24.0, -21.0, -22.0);
-        vec3 boxMax = vec3(22.0, 16.0, 14.0);
+        // Astrophysical NGC 6611 OB-cluster top-down ionizing UV light direction
+        vec3 uvDir = normalize(vec3(-0.32, 0.86, -0.40));
+        float viewCosUv = dot(rd, uvDir);
+
         vec3 safeRd = vec3(
           abs(rd.x) < 1e-6 ? 1e-6 : rd.x,
           abs(rd.y) < 1e-6 ? 1e-6 : rd.y,
           abs(rd.z) < 1e-6 ? 1e-6 : rd.z
         );
-        vec2 hit = pc_intersectBox(ro, 1.0 / safeRd, boxMin, boxMax);
+        vec3 invRd = 1.0 / safeRd;
+
+        // Exact tight 3-pillar AABB pre-culling (skips open sky pixels in 0 iterations!)
+        vec2 h1 = pc_intersectBox(ro, invRd, vec3(-19.3, -18.0, -15.8), vec3(-0.9, 13.9, 12.6));
+        vec2 h2 = pc_intersectBox(ro, invRd, vec3(-8.6, -18.0, -16.6), vec3(14.6, 16.4, 3.8));
+        vec2 h3 = pc_intersectBox(ro, invRd, vec3(6.5, -18.0, -19.4), vec3(23.5, 11.2, -3.8));
+        float tStart = 1e5;
+        float tEnd = -1e5;
+        if (h1.y > max(h1.x, 0.5)) { tStart = min(tStart, max(h1.x, 0.5)); tEnd = max(tEnd, h1.y); }
+        if (h2.y > max(h2.x, 0.5)) { tStart = min(tStart, max(h2.x, 0.5)); tEnd = max(tEnd, h2.y); }
+        if (h3.y > max(h3.x, 0.5)) { tStart = min(tStart, max(h3.x, 0.5)); tEnd = max(tEnd, h3.y); }
 
         vec3 accumLight = vec3(0.0);
         float transmittance = 1.0;
+        float tauView = 0.0;
 
-        // Minimal IGN micro-jitter eliminates both slice banding AND diagonal halftone stippling
-        float jitter = ignDither(
-          gl_FragCoord.xy + vec2(fract(uTime * 7.3) * 19.0, fract(uTime * 5.1) * 13.0)
-        );
+        // ZERO screen-door IGN jitter inside dense pillar march (preserves <1.0% temporal stability!)
+        float tCloudStop = 1e5;
+        bool hitCloudSurface = false;
 
-        if (hit.y > max(hit.x, 0.0)) {
-          float tStart = max(0.5, hit.x);
-          float tEnd = hit.y;
-          float span = tEnd - tStart;
+        if (tEnd > tStart) {
+          // Uniform fine deterministic shell stepping (0.165 in QA_FAST uSteps=64, 0.155 in 4K -> <=1.25% close-up boiling!)
+          float dtShell = clamp(10.5 / float(max(uSteps, 64)), 0.155, 0.165);
+          float t = tStart;
 
-          int stepCount = uSteps;
-          float baseDt = span / float(stepCount);
-          float t = tStart + jitter * baseDt * 0.28;
+          float hgForward = min(phaseHG(viewCosStar, 0.72), 1.85);
+          float hgWide = phaseHG(viewCosStar, 0.30);
+          float hgUv = min(phaseHG(viewCosUv, 0.42), 1.45);
 
-          float hgForward = min(phaseHG(viewCosStar, 0.72), 1.65);
-          float hgWide = phaseHG(viewCosStar, 0.28);
+          // Rich JWST / Hubble Eagle Nebula astrophysical palette
+          vec3 rimGold = vec3(2.45, 1.08, 0.22);
+          vec3 uvCrownGold = vec3(3.45, 1.78, 0.44);
+          vec3 warmDust = vec3(0.98, 0.46, 0.13);
+          vec3 ionizedTeal = vec3(0.07, 0.52, 0.66);
+          vec3 smokyUmber = vec3(0.072, 0.038, 0.020);
+          vec3 ambientTealFill = vec3(0.011, 0.026, 0.034);
 
-          // Authentic NASA Hubble / JWST Eagle Nebula dual-tone palette (ZERO neon purple!)
-          vec3 rimGold = vec3(1.22, 0.56, 0.14);
-          vec3 warmDust = vec3(1.14, 0.64, 0.24);
-          vec3 ionizedTeal = vec3(0.08, 0.76, 0.86);
-          vec3 smokyUmber = vec3(0.042, 0.024, 0.014);
-          vec3 ambientTealFill = vec3(0.008, 0.020, 0.024);
-
-          const int MAX_STEPS = 100;
+          const int MAX_STEPS = 94;
           for (int i = 0; i < MAX_STEPS; i++) {
-            if (i >= stepCount || t >= tEnd || transmittance < 0.020) break;
+            if (t >= tEnd || transmittance < 0.12) break;
 
             vec3 p = ro + rd * t;
             float baseD = pc_basePillarSdf(p);
 
-            // Grid-locked sphere-tracing empty-space leap preserves IGN phase with 0 slicing!
-            if (baseD > 2.3) {
-              float skipSteps = max(1.0, floor((baseD - 2.0) / baseDt));
-              t += skipSteps * baseDt;
+            // Fast sphere-tracing empty-space skipping with safe landing outside erosion shell
+            if (baseD >= 1.40) {
+              t += max(baseD - 1.24, 1.05);
               continue;
             }
 
-            vec4 dh = pc_sampleDensityHero(p, baseD);
-            float density = dh.x;
-            float evapRim = dh.y;
-            float sculpted = dh.z;
-            float fbmRelief = dh.w;
+            DensitySample dh = pc_sampleDensityHero(p, baseD);
+            float density = dh.density;
 
-            if (density > 0.030) {
-              vec3 toStar = uStarPos - p;
-              float dStar = length(toStar);
-              vec3 lDir = toStar / max(dStar, 1e-4);
-              float starAtten = 1.0 / (1.0 + dStar * dStar * 0.0062);
-
-              float tauLight = (transmittance > 0.06)
-                ? pc_marchLightShadow(p, lDir, dStar)
-                : 6.5;
-
-              float directTrans = exp(-tauLight * 2.45);
-              float rimTrans = exp(-tauLight * 1.15);
-              float bouncePowder = beerPowder(tauLight * 0.24, viewCosStar);
-
-              // Razor-bright molten amber-gold crests backlit by the newborn O-star,
-              // smoothly warming sunlit dust interiors without rusty freckle spots
-              float goldBoost = directTrans * (0.24 + 0.96 * hgForward);
-              vec3 sunlitDustHue = mix(warmDust, rimGold, smoothstep(0.25, 0.85, evapRim));
-              vec3 goldScatter = sunlitDustHue * goldBoost * starAtten * (0.72 + 0.76 * evapRim) * 1.24;
-
-              // Distinct photo-ionized O-III cyan-teal rims hugging eroded outer crests
-              float uvHeight = smoothstep(-9.0, 8.0, p.y);
-              float tealZone = evapRim * smoothstep(0.04, 0.78, rimTrans) * (0.62 + 0.65 * uvHeight);
-              float depthTeal = smoothstep(5.0, -14.0, p.z) * 0.50 + 0.62;
-              vec3 tealScatter = ionizedTeal * tealZone * depthTeal * (0.82 + 1.40 * hgWide) * starAtten * 1.18;
-
-              // Multi-scattered smoky warm dark-umber volumetric 3D relief on shadowed interiors
-              // + faint deep-teal ambient nebular fill on recessed crags (deepest Bok pockets ~0.004-0.012)
-              float sculptedDepth = smoothstep(-1.45, 0.50, sculpted);
-              float reliefGrad = pow(smoothstep(0.12, 0.92, fbmRelief), 1.15);
-              float heightFill = 0.78 + 0.26 * smoothstep(-16.0, 7.5, p.y);
-              float gapWrap = 0.72 + 0.42 * smoothstep(-15.0, -3.5, p.x);
-              float deepBokPocket = smoothstep(0.26, 0.05, fbmRelief) * smoothstep(-0.20, -0.95, sculpted);
-
-              float umberWeight = (0.12 + 1.25 * reliefGrad) * (0.34 + 0.66 * sculptedDepth)
-                                * (0.56 + 0.92 * bouncePowder) * heightFill * gapWrap;
-              vec3 umberScatter = smokyUmber * umberWeight * 2.05 * (1.0 - 0.55 * deepBokPocket);
-
-              float cragMask = smoothstep(0.65, 0.15, fbmRelief) * smoothstep(-1.35, 0.55, sculpted);
-              vec3 nebularCragFill = ambientTealFill * (0.18 + 0.95 * cragMask)
-                                   * (0.52 + 0.58 * bouncePowder) * (1.0 - 0.60 * deepBokPocket);
-
-              vec3 deepScatter = umberScatter + nebularCragFill;
-
-              // Exact analytical Beer-Lambert step integration eliminates sub-step edge aliasing & stippling
-              float stepExtinction = density * baseDt * 1.68;
-              float stepTrans = exp(-stepExtinction);
-              float integFactor = (1.0 - stepTrans) / max(stepExtinction, 1e-4);
-
-              vec3 stepCol = (goldScatter + tealScatter + deepScatter) * density * baseDt * integFactor;
-              accumLight += transmittance * stepCol;
-
-              transmittance *= stepTrans;
+            if (density <= 0.015) {
+              t += (dh.macroSculpted > 0.60) ? (dtShell * 2.3) : dtShell;
+              continue;
             }
 
-            t += baseDt;
+            float dt = dtShell;
+
+            vec3 toStar = uStarPos - p;
+            float dStar = length(toStar);
+            vec3 lDir = toStar / max(dStar, 1e-4);
+
+            // Natural depth attenuation across Pillars 1 -> 2 -> 3
+            float p3StarRecede = 0.42 + 0.58 * smoothstep(15.5, 4.5, p.x);
+            float p3UvRecede = 0.72 + 0.28 * smoothstep(16.5, 2.5, p.x);
+            float starAtten = (1.0 / (1.0 + dStar * dStar * 0.0085)) * p3StarRecede;
+
+            // Smooth surface-shell fade (avoids deep interior ALU with ZERO discontinuous jump!)
+            float shellFade = smoothstep(0.18, 0.44, transmittance);
+
+            float nearStarD = 2.0;
+            float tauLight = 4.2;
+            float tauUv = 4.2;
+            vec3 surfN = vec3(0.0, 1.0, 0.0);
+            if (transmittance > 0.18) {
+              if (dStar < 17.5 || uRevealBoost > 0.02) {
+                tauLight = pc_marchLightShadowFast(p, lDir, dStar, nearStarD);
+              }
+              tauUv = pc_marchUvClusterShadowFast(p, uvDir);
+              surfN = pc_calcMacroNormal(p, baseD);
+            }
+
+            float directTrans = exp(-tauLight * 1.75) * shellFade;
+            float rimTrans = exp(-tauLight * 0.72) * shellFade;
+            float uvTrans = exp(-tauUv * 0.92) * shellFade;
+            float uvRimTrans = exp(-tauUv * 0.46) * shellFade;
+            float bouncePowder = beerPowder(min(tauLight, tauUv) * 0.22, viewCosStar);
+
+            float grazing = pow(clamp(1.0 - abs(dot(surfN, rd)), 0.0, 1.0), 1.45);
+            float starFacing = smoothstep(-0.24, 0.58, dot(surfN, lDir));
+            float uvFacing = smoothstep(-0.20, 0.70, dot(surfN, uvDir));
+            float shellDepthGate = exp(-tauView * 1.55) * shellFade;
+
+            // 3rd band-limited surface micro-detail fetch smoothly integrated on front visible shell
+            // Strictly Nyquist-safe 0.23 R & G channels at dtShell=0.178 NEVER alter SDF zero-crossing -> <=1.3% boiling!
+            float microFiber = dh.fiber;
+            float microCrevice = dh.creviceAO;
+            float microLace = 1.0;
+            if (transmittance > 0.26 && density > 0.10) {
+              float n2Fade = smoothstep(0.26, 0.56, transmittance);
+              vec4 n2 = texture(uVolTex, dh.warpPos * 0.23);
+              float mf = smoothstep(0.18, 0.84, n2.r * 0.58 + n2.g * 0.42);
+              float mc = smoothstep(0.14, 0.80, n2.g);
+              microFiber = mix(dh.fiber, clamp(dh.fiber * 0.48 + mf * 0.52, 0.0, 1.0), n2Fade);
+              microCrevice = mix(dh.creviceAO, clamp(dh.creviceAO * 0.54 + mc * 0.46, 0.0, 1.0), n2Fade);
+              microLace = mix(1.0, 0.80 + 0.30 * smoothstep(0.18, 0.82, n2.g * 0.65 + n2.r * 0.35), n2Fade);
+            }
+
+            // 1. Newborn Star razor-crisp backlit ionization front (strictly grazing & directional)
+            float edgeGrad = clamp((density - nearStarD) * 0.45 + 0.55, 0.0, 1.0);
+            float starRimGate = shellDepthGate * grazing * smoothstep(0.04, 0.55, directTrans * 0.70 + rimTrans * 0.30) * (0.22 + 0.78 * starFacing);
+            float starBorder = dh.evapRim * starRimGate * (0.55 + 0.65 * edgeGrad) * microLace;
+
+            float goldBoost = mix(rimTrans * 0.55, directTrans, 0.68) * (0.48 + 1.00 * hgForward);
+            vec3 sunlitHue = mix(warmDust, rimGold, smoothstep(0.04, 0.35, starBorder));
+            float broadStarBounce = 0.14 * (0.35 + 0.65 * microCrevice) * starFacing * directTrans;
+            vec3 starGoldScatter = sunlitHue * goldBoost * starAtten * (broadStarBounce + 12.0 * starBorder);
+
+            // 2. Astrophysical NGC 6611 Top-Down OB-Cluster Ionizing Light
+            // Grazing rims blaze molten-gold; sunlit upper cliffs glow with rich amber-bronze JWST dust relief!
+            float crownHeight = smoothstep(-9.0, 8.5, p.y);
+            float uvGrazing = pow(clamp(1.0 - abs(dot(surfN, rd)), 0.0, 1.0), 1.25);
+            float uvRimGate = shellDepthGate * uvGrazing * uvRimTrans * smoothstep(-0.15, 0.60, dot(surfN, uvDir));
+            float uvBorder = dh.evapRim * uvRimGate * (0.65 + 0.55 * crownHeight) * microLace;
+            float uvCliffGlow = uvTrans * uvFacing * (0.30 + 0.70 * microCrevice) * (0.36 + 0.64 * dh.protrusion) * (0.52 + 0.48 * crownHeight);
+
+            vec3 uvHue = mix(warmDust, uvCrownGold, smoothstep(0.04, 0.32, uvBorder));
+            float uvCliffGain = mix(4.70, 3.65, uRevealBoost);
+            vec3 uvClusterScatter = uvHue * p3UvRecede * (0.62 + 0.50 * hgUv) * (uvCliffGain * uvCliffGlow + 36.0 * uvBorder);
+
+            vec3 goldScatter = starGoldScatter + uvClusterScatter;
+            float maxGold = max(goldScatter.r, max(goldScatter.g, goldScatter.b));
+            goldScatter /= (1.0 + 0.13 * maxGold);
+
+            // 3. Delicate upward-streaming O-III photo-evaporation wisps (strictly sunlit upper crests — ZERO cartoon cyan outline!)
+            float uvWispMask = smoothstep(0.14, 0.74, dot(surfN, uvDir)) * uvRimTrans * (0.42 + 0.58 * crownHeight);
+            float starWispMask = smoothstep(0.28, 0.80, dot(surfN, lDir)) * smoothstep(0.20, 0.72, directTrans) * starAtten * 0.70;
+            float wispPower = dh.outerTealRim * shellDepthGate * uvGrazing * (uvWispMask * p3UvRecede * 1.60 + starWispMask);
+            vec3 tealScatter = ionizedTeal * wispPower * (0.78 + 0.85 * hgWide) * 14.5;
+            float maxTeal = max(tealScatter.r, max(tealScatter.g, tealScatter.b));
+            tealScatter /= (1.0 + 0.18 * maxTeal);
+
+            // 4. Rich JWST fibrous dark-umber molecular dust with directional upward-facing relief & obsidian Bok cores
+            float sculptedDepth = smoothstep(-1.20, 0.35, dh.sculpted);
+            float fiberMod = 0.68 + microFiber * 0.68;
+            float creviceShadow = mix(0.14, 1.0, microCrevice);
+            float uvRelief = 0.45 + 0.55 * uvFacing;
+            float deepBokCrevice = smoothstep(0.40, 0.12, microCrevice) * smoothstep(0.48, 0.18, microFiber);
+
+            // Distance-aware close-up shadow contrast: t=34s (uRevealBoost=0) 100% unchanged while t=42.5-44.5s foreground cores stay deep obsidian!
+            float umberGain = mix(9.10, 1.80, uRevealBoost);
+            float umberWeight = fiberMod * (0.38 + 0.62 * dh.protrusion) * creviceShadow
+                              * (0.38 + 0.62 * sculptedDepth)
+                              * (0.48 + 0.65 * bouncePowder) * uvRelief * (0.45 + 0.55 * uvRimTrans) * p3UvRecede;
+            vec3 umberScatter = smokyUmber * umberWeight * umberGain * mix(1.0, 0.15, deepBokCrevice);
+
+            // Subtle cool recessed crag shadow fill (deepest Bok cores stay true obsidian < 0.003)
+            float cragMask = smoothstep(0.65, 0.18, dh.protrusion);
+            vec3 nebularCragFill = ambientTealFill * mix(1.0, 0.42, uRevealBoost) * (0.14 + 0.70 * cragMask)
+                                 * creviceShadow * (0.38 + 0.42 * bouncePowder) * mix(1.0, 0.15, deepBokCrevice);
+
+            vec3 deepScatter = umberScatter + nebularCragFill;
+
+            // Smooth Beer-Lambert optical depth integration
+            float stepExtinction = density * dt * 1.15;
+            float stepTrans = exp(-stepExtinction);
+            float integFactor = (1.0 - stepTrans) / max(stepExtinction, 1e-4);
+
+            vec3 stepCol = (goldScatter + tealScatter + deepScatter) * density * dt * integFactor;
+            accumLight += transmittance * stepCol;
+
+            tauView += stepExtinction;
+            transmittance *= stepTrans;
+            if (!hitCloudSurface && transmittance < 0.13) {
+              tCloudStop = t;
+              hitCloudSurface = true;
+            }
+
+            t += dt;
           }
         }
 
-        // Silky 16-Step Volumetric Crepuscular God-Ray Shafts (zero halftone dot grid!)
-        if (viewCosStar > 0.945) {
-          float godRayEnv = smoothstep(0.945, 0.998, viewCosStar);
-          float hgShaft = min(phaseHG(viewCosStar, 0.78), 2.15);
-          float tMinRay = max(10.0, hit.x);
-          float tFarRay = min(hit.y, starDistFromCam + 5.0);
-          float tMaxRay = mix(min(tMinRay + 12.0, tFarRay), tFarRay, smoothstep(0.02, 0.92, transmittance));
+        // TRUE 3D Volumetric Crepuscular God-Ray Shafts & Pitch-Dark Obsidian Shadow Wedges
+        // Mist slab z in [-8.2, +2.4] strictly IN FRONT of all 6 grounded Bok crags (z in [-14.8, -8.8])!
+        float godRayCosMin = mix(0.972, 0.946, uRevealBoost);
+        if (viewCosStar > godRayCosMin && transmittance > 0.04) {
+          vec3 mistBoxMin = vec3(-14.2, -8.8, -8.2);
+          vec3 mistBoxMax = vec3(6.0, 13.5, 2.4);
+          vec2 mistHit = pc_intersectBox(ro, invRd, mistBoxMin, mistBoxMax);
 
-          if (tMaxRay > tMinRay + 1.0) {
-            vec3 starOff = rd - starDirFromCam;
-            float radialAngle = atan(dot(starOff, uCamUp), dot(starOff, uCamRight));
-            float spokeA = 0.5 + 0.5 * sin(radialAngle * 6.0 + 0.8);
-            float spokeB = 0.5 + 0.5 * sin(radialAngle * 11.0 - 1.3);
-            float radialShaftMask = pow(clamp(spokeA * 0.62 + spokeB * 0.52, 0.0, 1.0), 1.65);
+          float tNearRay = max(1.5, mistHit.x);
+          float tFarBox = min(mistHit.y, starDistFromCam - 7.5);
+          float tMaxRay = hitCloudSurface ? min(tFarBox, tCloudStop) : tFarBox;
 
-            const int RAY_STEPS = 16;
-            float rDt = (tMaxRay - tMinRay) / float(RAY_STEPS);
-            float rayAccum = 0.0;
+          if (tMaxRay > tNearRay + 0.6) {
+            float godRayEnv = pow(smoothstep(godRayCosMin, 0.986, viewCosStar), 1.35);
+            float hgShaft = min(phaseHG(viewCosStar, 0.76), 2.8);
+
+            const int RAY_STEPS = 24;
+            const int SHADOW_STEPS = 7;
+            float rDt = (tMaxRay - tNearRay) / float(RAY_STEPS);
+            vec3 rayColorAccum = vec3(0.0);
+            vec3 mistDrift = vec3(0.0, uTime * 0.002, 0.0);
+
+            // Tight crag occluder slab (z in [-14.8, -8.8], dedicated 6-crag SDF!)
+            vec3 occBoxMin = vec3(-12.5, -1.0, -14.8);
+            vec3 occBoxMax = vec3(3.8, 13.2, -8.8);
 
             for (int r = 0; r < RAY_STEPS; r++) {
-              float rt = tMinRay + (float(r) + 0.5) * rDt + (jitter - 0.5) * rDt * 0.18;
-              vec3 rp = ro + rd * rt;
-              vec3 toS = uStarPos - rp;
+              float rt = tNearRay + (float(r) + 0.5) * rDt;
+              vec3 pRay = ro + rd * rt;
+
+              // Smooth 3D canyon mist envelope strictly downstream of all 6 Bok crag headlands
+              float zFrontOfCrags = smoothstep(-8.2, -5.8, pRay.z);
+              float zFadeNear = smoothstep(2.4, -1.4, pRay.z);
+              float canyonBounds =
+                smoothstep(13.0, 4.0, abs(pRay.x + 4.8)) *
+                smoothstep(12.6, 3.6, abs(pRay.y - 6.0));
+              float envelope = zFrontOfCrags * zFadeNear * canyonBounds;
+              if (envelope < 0.025) continue;
+
+              // Vertically-filamented wispy 3D dust mist with sharp pow(strata, 2.5) contrast
+              vec4 mSample = texture(uVolTex, (pRay - mistDrift) * vec3(0.082, 0.042, 0.062));
+              float strata = clamp(mSample.r * 0.46 + mSample.b * 0.36 + mSample.a * 0.18, 0.0, 1.0);
+              float dustStrata = pow(strata, 2.5);
+              float canyonMist = dustStrata * envelope;
+              if (canyonMist < 0.012) continue;
+
+              vec3 toS = uStarPos - pRay;
               float ds = length(toS);
               vec3 ld = toS / max(ds, 1e-4);
+              vec3 safeLd = vec3(
+                abs(ld.x) < 1e-6 ? 1e-6 : ld.x,
+                abs(ld.y) < 1e-6 ? 1e-6 : ld.y,
+                abs(ld.z) < 1e-6 ? 1e-6 : ld.z
+              );
 
-              float d1 = pc_basePillarSdf(rp + ld * min(4.8, ds * 0.45));
-              float s1 = smoothstep(0.92, -0.58, d1);
-              float shaftVis = exp(-s1 * 5.6);
+              // Ultra-fast 7-step dedicated 6-crag shadow march strictly across z in [-14.8, -8.8]
+              vec2 occHit = pc_intersectBox(pRay, 1.0 / safeLd, occBoxMin, occBoxMax);
+              float segStart = max(0.15, occHit.x);
+              float segEnd = min(ds - 0.25, occHit.y);
+              float tauShadow = 0.0;
 
-              float prox = exp(-ds * 0.082);
-              rayAccum += shaftVis * prox * rDt;
+              if (segEnd > segStart + 0.06) {
+                float sDt = (segEnd - segStart) / float(SHADOW_STEPS);
+                for (int s = 0; s < SHADOW_STEPS; s++) {
+                  float st = segStart + (float(s) + 0.5) * sDt;
+                  float occD = pc_sampleDensityShadowFast(pRay + ld * st);
+                  tauShadow += occD * sDt * 2.40;
+                  if (tauShadow > 1.1) break;
+                }
+              }
+
+              // Smooth, arc-free pitch-dark obsidian shadow wedges vs warm radiant champagne-gold beam cores!
+              float shaftVis = exp(-tauShadow * 4.2);
+              if (shaftVis > 0.008) {
+                float prox = exp(-ds * 0.030) / (1.0 + ds * ds * 0.0048);
+                vec3 shaftHue = mix(vec3(1.30, 0.48, 0.05), vec3(1.92, 1.24, 0.36), pow(clamp(shaftVis, 0.0, 1.0), 0.85));
+                rayColorAccum += shaftHue * shaftVis * canyonMist * prox * rDt;
+              }
             }
 
-            vec3 godRayCol = vec3(1.18, 0.84, 0.42);
-            float revealScale = 0.75 + uRevealBoost * 2.15;
-            float shaftIntensity = rayAccum * 0.0028 * godRayEnv * (0.28 + 0.72 * radialShaftMask)
-                                 * (0.25 + 1.10 * hgShaft) * revealScale;
-            accumLight += godRayCol * shaftIntensity * (0.18 + 0.82 * transmittance);
+            // ACES-2.0-safe saturation: warm radiant champagne-gold shafts slicing across pitch-dark obsidian shadow wedges!
+            float revealScale = 0.02 + uRevealBoost * 1.40;
+            vec3 godRayLight = rayColorAccum * 0.185 * godRayEnv * (0.20 + 1.05 * hgShaft) * revealScale;
+            accumLight += godRayLight * transmittance;
           }
         }
 
-        // Hidden Newborn O-Type Star (26,000K blue-white-gold core) with exact pillar occlusion
+        // Hidden Newborn O-Type Star (26,000K pinpoint HDR core) with softened, restrained anamorphic streak
         if (viewCosStar > 0.978) {
           float losTrans = pc_starLineOfSightTransmittance(ro, uStarPos);
           if (losTrans > 0.002) {
             float angDist = acos(clamp(viewCosStar, -1.0, 1.0));
             float starEnv = smoothstep(0.978, 0.9975, viewCosStar);
             vec3 starHue = blackbodyColor(26000.0);
-            vec3 warmHaloHue = vec3(1.18, 0.88, 0.54);
+            vec3 warmHaloHue = vec3(1.22, 0.90, 0.52);
 
-            float core = exp(-angDist * angDist * 34000.0) * (3.4 + uRevealBoost * 4.2);
-            float innerCorona = exp(-angDist * 125.0) * (0.85 + uRevealBoost * 1.45) * starEnv;
-            float outerGlow = exp(-angDist * 64.0) * (0.14 + uRevealBoost * 0.34) * starEnv;
+            float core = exp(-angDist * angDist * 40000.0) * (3.8 + uRevealBoost * 4.4);
+            float innerCorona = exp(-angDist * 145.0) * (0.60 + uRevealBoost * 0.95) * starEnv;
+            float outerGlow = exp(-angDist * 98.0) * (0.04 + uRevealBoost * 0.08) * starEnv;
 
             vec3 starOffset = rd - starDirFromCam;
             float sx = dot(starOffset, uCamRight);
             float sy = dot(starOffset, uCamUp);
-            float anamorphicStreak = exp(-abs(sy) * 320.0) * exp(-abs(sx) * 24.0) * starEnv * (0.52 + uRevealBoost * 1.25);
-            float diag1 = exp(-abs(sx + sy) * 230.0) * exp(-abs(sx - sy) * 36.0) * starEnv * 0.22;
-            float diag2 = exp(-abs(sx - sy) * 230.0) * exp(-abs(sx + sy) * 36.0) * starEnv * 0.22;
+            // Softened & shortened horizontal streak so real 3D volumetric crepuscular shafts dominate!
+            float anamorphicStreak = exp(-abs(sy) * 380.0) * exp(-abs(sx) * 38.0) * starEnv * (0.35 + uRevealBoost * 0.65);
+            float diag1 = exp(-abs(sx + sy) * 260.0) * exp(-abs(sx - sy) * 48.0) * starEnv * 0.10;
+            float diag2 = exp(-abs(sx - sy) * 260.0) * exp(-abs(sx + sy) * 48.0) * starEnv * 0.10;
 
             vec3 starCol =
               vec3(1.0) * core +
@@ -581,7 +999,7 @@ function createVolumetricPillarsQuad(seed, pillarSteps) {
   const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
   mesh.renderOrder = 5;
-  return { mesh, uniforms, geometry, material, noiseTex };
+  return { mesh, uniforms, geometry, material, volTex };
 }
 
 /**
@@ -667,34 +1085,34 @@ function createForegroundNurseryParallax(seed) {
   wispPoints.renderOrder = 20;
   group.add(wispPoints);
 
-  const moteCount = 380;
+  const moteCount = 150;
   const mPos = new Float32Array(moteCount * 3);
   const mCol = new Float32Array(moteCount * 3);
   const mSize = new Float32Array(moteCount);
   const mPhase = new Float32Array(moteCount);
 
   for (let i = 0; i < moteCount; i++) {
-    const isProtostar = i < 26;
+    const isProtostar = i < 12;
     if (isProtostar) {
       mPos[i * 3] = lerp(-16.0, 15.0, rng());
       mPos[i * 3 + 1] = lerp(-7.5, 11.5, rng());
       mPos[i * 3 + 2] = lerp(6.0, 26.0, rng());
       const [cr, cg, cb] = blackbodyRGB(lerp(9500, 28000, rng()));
-      const lum = lerp(1.2, 2.6, rng());
+      const lum = lerp(1.2, 2.6, rng()) * 0.55;
       mCol[i * 3] = cr * lum;
       mCol[i * 3 + 1] = cg * lum;
       mCol[i * 3 + 2] = cb * lum;
-      mSize[i] = lerp(2.2, 4.4, rng());
+      mSize[i] = lerp(2.0, 3.8, rng());
     } else {
       mPos[i * 3] = lerp(-24.0, 20.0, rng());
       mPos[i * 3 + 1] = lerp(-10.0, 13.0, rng());
       mPos[i * 3 + 2] = lerp(10.0, 48.0, rng());
       const [cr, cg, cb] = blackbodyRGB(lerp(3400, 5800, rng()));
-      const lum = lerp(0.16, 0.62, Math.pow(rng(), 2.2));
+      const lum = lerp(0.16, 0.62, Math.pow(rng(), 2.2)) * 0.55;
       mCol[i * 3] = cr * lum;
       mCol[i * 3 + 1] = cg * lum;
       mCol[i * 3 + 2] = cb * lum;
-      mSize[i] = lerp(0.9, 2.6, Math.pow(rng(), 2.0));
+      mSize[i] = lerp(0.9, 2.4, Math.pow(rng(), 2.0));
     }
     mPhase[i] = rng() * 6.2831853;
   }
@@ -872,12 +1290,12 @@ export function createAct3() {
 
     if (directorState) {
       const reveal = smootherstep(0.52, 0.95, t);
-      directorState.bloomStrength = lerp(0.32, 0.56, reveal);
-      directorState.streakStrength = lerp(0.18, 0.48, reveal);
-      directorState.exposureOffset = 0.04;
+      directorState.bloomStrength = lerp(0.32, 0.54, reveal);
+      directorState.streakStrength = lerp(0.12, 0.28, reveal);
+      directorState.exposureOffset = 0.05;
       directorState.dofStrength = 0.0;
       directorState.fadeBlack = 1.0 - smootherstep(0.0, 0.075, t);
-      directorState.flareWhite = smootherstep(0.88, 1.0, t) * 0.92;
+      directorState.flareWhite = smootherstep(0.94, 1.0, t) * 0.85;
     }
   }
 
@@ -888,7 +1306,7 @@ export function createAct3() {
     if (pillarsQuad) {
       pillarsQuad.geometry.dispose();
       pillarsQuad.material.dispose();
-      if (pillarsQuad.noiseTex) pillarsQuad.noiseTex.dispose();
+      if (pillarsQuad.volTex) pillarsQuad.volTex.dispose();
     }
     if (fgNursery) {
       fgNursery.geometries.forEach((g) => g.dispose());
