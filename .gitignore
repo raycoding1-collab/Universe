@@ -1,0 +1,5 @@
+node_modules/
+dist-web/
+dist/.frames_*
+qa/output/pass*/_clip_frames/
+*.tmp

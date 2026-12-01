@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>UNIVERSE — 90s Cinematic 3D Cosmic Journey</title>
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      :root {
+        --bg: #000000;
+        --panel: rgba(8, 10, 14, 0.72);
+        --panel-border: rgba(255, 255, 255, 0.11);
+        --text: rgba(244, 246, 250, 0.94);
+        --text-dim: rgba(205, 212, 224, 0.58);
+        --accent: #e8c38e;
+        --accent-soft: rgba(232, 195, 142, 0.28);
+        --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
+        --font-mono: 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+      }
+
+      #viewport {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #000000;
+      }
+
+      #stage {
+        position: relative;
+        width: min(100vw, calc(100vh * (3840 / 1608)));
+        height: min(100vh, calc(100vw * (1608 / 3840)));
+        background: #000000;
+        overflow: hidden;
+      }
+
+      #universe-canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        background: #000000;
+      }
+
+      /* Deterministic headless capture mode: zero HUD, exact full-viewport canvas */
+      body.capture-mode #stage {
+        width: 100vw;
+        height: 100vh;
+      }
+
+      body.capture-mode #hud,
+      body.capture-mode #loading-overlay {
+        display: none !important;
+      }
+
+      /* Loading indicator */
+      #loading-overlay {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(0, 0, 0, 0.78);
+        z-index: 40;
+        transition: opacity 0.45s ease;
+      }
+
+      #loading-overlay.hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      .loader-card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+        padding: 20px 28px;
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+        backdrop-filter: blur(14px);
+      }
+
+      .loader-title {
+        font-size: 12px;
+        letter-spacing: 0.34em;
+        text-transform: uppercase;
+        color: var(--accent);
+      }
+
+      .loader-sub {
+        font-size: 12px;
+        color: var(--text-dim);
+        font-family: var(--font-mono);
+      }
+
+      /* Cinema HUD */
+      #hud {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 20px 26px 22px;
+        z-index: 20;
+        transition: opacity 0.4s ease;
+      }
+
+      #hud.hud-hidden {
+        opacity: 0;
+      }
+
+      #hud.hud-hidden * {
+        pointer-events: none !important;
+      }
+
+      .hud-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .brand-cluster {
+        display: flex;
+        align-items: baseline;
+        gap: 14px;
+        padding: 8px 14px;
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        border-radius: 8px;
+        backdrop-filter: blur(12px);
+      }
+
+      .brand-title {
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.34em;
+        color: var(--accent);
+      }
+
+      .act-title {
+        font-size: 13px;
+        font-weight: 500;
+        letter-spacing: 0.03em;
+        color: var(--text);
+      }
+
+      .lens-badge {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--text-dim);
+        padding-left: 8px;
+        border-left: 1px solid var(--panel-border);
+      }
+
+      .timecode-badge {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        letter-spacing: 0.04em;
+        padding: 8px 14px;
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        border-radius: 8px;
+        backdrop-filter: blur(12px);
+        color: var(--text);
+      }
+
+      .hud-bottom {
+        pointer-events: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px 16px 14px;
+        background: var(--panel);
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+        backdrop-filter: blur(14px);
+      }
+
+      /* Timeline Scrubber */
+      .scrubber-wrap {
+        position: relative;
+        width: 100%;
+        height: 24px;
+        display: flex;
+        align-items: center;
+        cursor: pointer;
+      }
+
+      .scrubber-track {
+        position: relative;
+        width: 100%;
+        height: 4px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.14);
+        overflow: visible;
+      }
+
+      .scrubber-fill {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        width: 0%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #b8986c 0%, #f0d4a4 100%);
+      }
+
+      .scrubber-thumb {
+        position: absolute;
+        top: 50%;
+        left: 0%;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #fff8eb;
+        box-shadow: 0 0 10px rgba(240, 212, 164, 0.85);
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+      }
+
+      .act-markers {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+
+      .act-tick {
+        position: absolute;
+        top: -4px;
+        width: 1px;
+        height: 12px;
+        background: rgba(255, 255, 255, 0.34);
+      }
+
+      .scrubber-tooltip {
+        position: absolute;
+        bottom: 24px;
+        transform: translateX(-50%);
+        padding: 4px 8px;
+        border-radius: 5px;
+        background: rgba(6, 8, 12, 0.92);
+        border: 1px solid var(--panel-border);
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--text);
+        white-space: nowrap;
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.15s ease;
+      }
+
+      .scrubber-wrap:hover .scrubber-tooltip {
+        opacity: 1;
+      }
+
+      /* Transport Row */
+      .controls-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .controls-left,
+      .controls-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .hud-btn,
+      .hud-select {
+        appearance: none;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        color: var(--text);
+        border-radius: 6px;
+        height: 32px;
+        padding: 0 11px;
+        font-family: var(--font-sans);
+        font-size: 12px;
+        font-weight: 500;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        cursor: pointer;
+        transition: background 0.18s ease, border-color 0.18s ease;
+      }
+
+      .hud-btn:hover,
+      .hud-select:hover {
+        background: rgba(255, 255, 255, 0.13);
+        border-color: rgba(232, 195, 142, 0.45);
+      }
+
+      .hud-btn.primary {
+        background: var(--accent-soft);
+        border-color: rgba(232, 195, 142, 0.55);
+        color: #fff8eb;
+        min-width: 82px;
+      }
+
+      .hud-select {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        padding-right: 14px;
+      }
+
+      .hud-select option {
+        background: #0b0e14;
+        color: #f4f6fa;
+      }
+
+      .act-pills {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .act-pill {
+        background: transparent;
+        border: 1px solid transparent;
+        color: var(--text-dim);
+        font-family: var(--font-mono);
+        font-size: 11px;
+        padding: 4px 7px;
+        border-radius: 5px;
+        cursor: pointer;
+        transition: all 0.16s ease;
+      }
+
+      .act-pill:hover {
+        color: var(--text);
+        background: rgba(255, 255, 255, 0.07);
+      }
+
+      .act-pill.active {
+        color: #fff6e6;
+        background: var(--accent-soft);
+        border-color: rgba(232, 195, 142, 0.42);
+      }
+
+      @media (max-width: 720px) {
+        .act-pills,
+        .lens-badge {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="viewport">
+      <div id="stage">
+        <canvas id="universe-canvas"></canvas>
+      </div>
+    </div>
+
+    <div id="loading-overlay">
+      <div class="loader-card">
+        <div class="loader-title">UNIVERSE</div>
+        <div id="loading-status" class="loader-sub">Initializing HDR Cinema Pipeline…</div>
+      </div>
+    </div>
+
+    <div id="hud">
+      <div class="hud-top">
+        <div class="brand-cluster">
+          <span class="brand-title">UNIVERSE</span>
+          <span id="act-title" class="act-title">Act I — The Cosmic Web</span>
+          <span id="lens-badge" class="lens-badge">24mm</span>
+        </div>
+        <div id="timecode" class="timecode-badge">00:00.00 / 01:30.00</div>
+      </div>
+
+      <div class="hud-bottom">
+        <div id="scrubber" class="scrubber-wrap" role="slider" aria-label="Timeline scrubber" aria-valuemin="0" aria-valuemax="90" aria-valuenow="0">
+          <div class="scrubber-track">
+            <div id="scrubber-fill" class="scrubber-fill"></div>
+            <div id="act-markers" class="act-markers"></div>
+            <div id="scrubber-thumb" class="scrubber-thumb"></div>
+          </div>
+          <div id="scrubber-tooltip" class="scrubber-tooltip">00:00.0</div>
+        </div>
+
+        <div class="controls-row">
+          <div class="controls-left">
+            <button id="btn-play" class="hud-btn primary" type="button" title="Play / Pause (Space)">
+              <span id="play-label">Play</span>
+            </button>
+            <button id="btn-mute" class="hud-btn" type="button" title="Mute / Unmute (M)">
+              <span id="mute-label">Audio On</span>
+            </button>
+            <div id="act-pills" class="act-pills"></div>
+          </div>
+
+          <div class="controls-right">
+            <select id="quality-select" class="hud-select" aria-label="Render Quality">
+              <option value="QA_FAST">QA_FAST (1280×536)</option>
+              <option value="PREVIEW" selected>PREVIEW (1920×804)</option>
+              <option value="FINAL_4K">FINAL_4K (3840×1608)</option>
+            </select>
+            <button id="btn-fullscreen" class="hud-btn" type="button" title="Toggle Fullscreen (F)">
+              Fullscreen
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

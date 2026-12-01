@@ -1,0 +1,22 @@
+{
+  "name": "universe-cinematic-3d",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cinematic 3D Universe Animation (Three.js WebGL2 + Custom GLSL + Procedural Web Audio + 4K Master Export)",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "qa:capture": "node qa/capture.mjs",
+    "export:audio": "node export/render_audio.mjs",
+    "export:4k": "node export/render_master.mjs"
+  },
+  "dependencies": {
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.50.0",
+    "vite": "^6.1.0"
+  }
+}
