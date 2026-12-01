@@ -556,8 +556,8 @@ function createCosmicWebGalaxies(seed, web, targetCount) {
 
 /**
  * Epic Luminous Volumetric 3D Voronoi Filament Bridges:
- * Sinuous golden-white hub cores tapering into ethereal cool ice-blue gossamer
- * dark-matter gas streams spanning pitch-black voids.
+ * Sinuous golden-white hub cores tapering, pinching, fraying, and dissolving organically
+ * into delicate multi-strand cool sapphire-ice gossamer webs spanning pitch-black voids.
  */
 function createVoronoiFilamentTubes(web) {
   const { edges } = web;
@@ -565,11 +565,13 @@ function createVoronoiFilamentTubes(web) {
     .sort((a, b) => (b.centrality * b.len) - (a.centrality * a.len))
     .slice(0, 96);
 
-  const segs = 18;
-  const radSegs = 8;
+  const segs = 26;
+  const radSegs = 12;
   const positions = [];
   const normals = [];
   const uvs = [];
+  const baseRadii = [];
+  const phis = [];
   const indices = [];
 
   let vertOffset = 0;
@@ -600,8 +602,8 @@ function createVoronoiFilamentTubes(web) {
         const side = new THREE.Vector3().crossVectors(tangent, ref).normalize();
         const binorm = new THREE.Vector3().crossVectors(tangent, side).normalize();
 
-        const hubFlare = 1.0 - 0.56 * Math.sin(t * Math.PI);
-        const baseR = (1.15 + 0.95 * Math.min(e.centrality, 1.6)) * hubFlare * radiusScale;
+        const hubFlare = 1.0 - 0.58 * Math.sin(t * Math.PI);
+        const baseR = (1.12 + 0.92 * Math.min(e.centrality, 1.6)) * hubFlare * radiusScale;
 
         for (let r = 0; r <= radSegs; r++) {
           const phi = (r / radSegs) * Math.PI * 2;
@@ -614,6 +616,8 @@ function createVoronoiFilamentTubes(web) {
           normals.push(n.x, n.y, n.z);
           // Encode (t along bridge, prominence + layer flag)
           uvs.push(t, Math.min(e.centrality, 1.8) * (layerTag > 0.5 ? -1.0 : 1.0));
+          baseRadii.push(baseR);
+          phis.push(phi);
         }
       }
 
@@ -631,14 +635,16 @@ function createVoronoiFilamentTubes(web) {
     }
   };
 
-  // Crisp bright inner filament spine + delicate wider gossamer outer plasma sheath
-  buildLayer(0.95, 0.0);
-  buildLayer(2.35, 1.0);
+  // Crisp gossamer inner filament spine + delicate frayed outer plasma sheath
+  buildLayer(0.92, 0.0);
+  buildLayer(2.25, 1.0);
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setAttribute('aBaseR', new THREE.Float32BufferAttribute(baseRadii, 1));
+  geometry.setAttribute('aPhi', new THREE.Float32BufferAttribute(phis, 1));
   geometry.setIndex(indices);
 
   const uniforms = {
@@ -653,13 +659,52 @@ function createVoronoiFilamentTubes(web) {
     side: THREE.FrontSide,
     blending: THREE.AdditiveBlending,
     vertexShader: /* glsl */ `
+      ${GLSL_MATH}
+      ${GLSL_NOISE}
+
+      attribute float aBaseR;
+      attribute float aPhi;
+
+      uniform float uTime;
+
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying vec2 vUv;
+      varying float vPinch;
+      varying float vPhi;
 
       void main() {
         vUv = uv;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vPhi = aPhi;
+
+        bool isSheath = uv.y < 0.0;
+        float midBridge = sin(uv.x * PI);
+
+        // Recover exact tube spine position & modulate radius with multi-scale 3D simplex/FBM turbulence
+        vec3 spinePos = position - normal * aBaseR;
+        vec3 pLo = spinePos * 0.044 + vec3(0.0, uTime * 0.005, 0.0);
+        float turbLo = snoise3(pLo);
+        float turbMid = snoise3(pLo * 2.25 + vec3(11.3, 4.7, 19.1));
+        float turbFine = snoise3(pLo * 4.6 + vec3(27.1, 13.8, 5.4));
+        float fbmPinch = turbLo * 0.56 + turbMid * 0.30 + turbFine * 0.14;
+
+        // Organic tube radius pinch/swell in [0.28, 1.35] along bridge length
+        float rawPinch = clamp(0.76 + fbmPinch * 0.72, 0.28, 1.35);
+        float pinch = mix(1.0, rawPinch, smoothstep(0.04, 0.30, midBridge));
+
+        // Subtle organic cross-section fray + gentle braided strand drift (breaks uniform tubular silhouette)
+        float crossNoise = snoise3(position * 0.145 + vec3(3.1, 17.4, 7.2));
+        float crossFray = 1.0 + crossNoise * (isSheath ? 0.36 : 0.24) * midBridge;
+        vec3 strandDrift = vec3(
+          snoise3(pLo * 1.85 + vec3(5.2, 1.3, 2.8)),
+          snoise3(pLo * 1.85 + vec3(14.7, 9.1, 6.4)),
+          snoise3(pLo * 1.85 + vec3(23.1, 3.8, 15.9))
+        ) * (isSheath ? 1.15 : 0.44) * midBridge;
+
+        vec3 displacedLocal = spinePos + normal * (aBaseR * pinch * crossFray) + strandDrift;
+
+        vPinch = pinch;
+        vec4 wp = modelMatrix * vec4(displacedLocal, 1.0);
         vWorldPos = wp.xyz;
         vWorldNormal = normalize(mat3(modelMatrix) * normal);
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -675,6 +720,8 @@ function createVoronoiFilamentTubes(web) {
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying vec2 vUv;
+      varying float vPinch;
+      varying float vPhi;
 
       void main() {
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
@@ -682,32 +729,54 @@ function createVoronoiFilamentTubes(web) {
 
         bool isSheath = vUv.y < 0.0;
         float prom = abs(vUv.y);
-
-        // Soft velvety volumetric cross-section — vanishes seamlessly at grazing edges
-        float volProfile = isSheath ? pow(ndv, 2.85) : pow(ndv, 2.2);
-
-        // Continuous sinuous ionized dark-matter filamentary streams (no segmented/dashed gaps)
-        vec3 pNoise = vWorldPos * 0.068 + vec3(0.0, 0.0, uTime * 0.022);
-        float f = fbm3(pNoise) * 0.5 + 0.5;
-        float r = ridgedFbm3(pNoise * 1.45 + vec3(5.2, 1.9, 8.4));
-        float n = f * 0.58 + r * 0.42;
-        float wisps = mix(0.45, 1.0, smoothstep(0.15, 0.85, n));
-
-        // Incandescent warm golden-white near hubs tapering into cool sapphire-ice gossamer bridges
         float midMask = sin(vUv.x * PI);
+
+        // Soft volumetric cross-section that dissolves cleanly at grazing rims (zero hard tube edges)
+        float volProfile = isSheath ? pow(ndv, 3.15) : pow(ndv, 2.45);
+
+        // Multi-scale world-space 3D turbulence (macro clouding + fine gossamer wisps + ridged filaments)
+        vec3 pNoise = vWorldPos * 0.056 + vec3(0.0, 0.0, uTime * 0.016);
+        float fMacro = fbm3(pNoise) * 0.5 + 0.5;
+        float fFine = fbm3(pNoise * 2.55 + vec3(7.4, 2.9, 13.1)) * 0.5 + 0.5;
+        float rRidge = ridgedFbm3(pNoise * 1.65 + vec3(5.2, 1.9, 8.4));
+
+        // Seamless longitudinal/braided filamentary sub-strands (integer harmonics of vPhi = 0 seam)
+        float strandA = pow(0.5 + 0.5 * sin(vPhi * 2.0 + vUv.x * 10.5 + (fMacro - 0.5) * 4.4), 2.1);
+        float strandB = pow(0.5 + 0.5 * sin(vPhi * 3.0 - vUv.x * 14.0 + (fFine - 0.5) * 5.2), 2.5);
+        float strandC = pow(0.5 + 0.5 * sin(vPhi * 5.0 + vUv.x * 19.0 + rRidge * 4.0), 2.8);
+        float subStrands = clamp(strandA * 0.54 + strandB * 0.36 + strandC * 0.28, 0.0, 1.0);
+
+        // Organic pinch, fray, split & dissolve into delicate wispy gossamer webs across the voids
+        float turbCombined = fMacro * 0.36 + rRidge * 0.42 + fFine * 0.22;
+        float webStructure = smoothstep(0.20, 0.82, turbCombined * 0.72 + subStrands * 0.50);
+        float voidDissolve = smoothstep(0.10, 0.72, fMacro * 0.65 + fFine * 0.35);
+
+        // Keep hub anchors cohesive while letting mid-bridge spans pinch & fray down to delicate gossamer threads
+        float bridgeFray = smoothstep(0.06, 0.60, midMask);
+        float minFloor = mix(0.46, isSheath ? 0.04 : 0.13, bridgeFray);
+        float pinchFade = mix(1.0, smoothstep(0.24, 1.02, vPinch) * 0.72 + 0.28, bridgeFray);
+        float gossamerOpacity = mix(minFloor, 1.0, webStructure * mix(1.0, voidDissolve, bridgeFray * 0.52)) * pinchFade;
+
+        // Crisp slender braided strand highlights where ridged filaments & sub-strands align
+        float fineThreadPeak = smoothstep(0.50, 0.94, rRidge * 0.58 + subStrands * 0.54) * bridgeFray;
+
+        // Incandescent warm golden-white near hubs tapering into delicate sapphire-ice gossamer strands
         vec3 hubGoldWhite = vec3(1.18, 0.84, 0.44);
-        vec3 bridgeIce = vec3(0.24, 0.50, 0.94);
-        vec3 col = mix(hubGoldWhite, bridgeIce, smoothstep(0.12, 0.78, midMask));
+        vec3 bridgeDeepIce = vec3(0.22, 0.48, 0.96);
+        vec3 bridgeThreadGlow = vec3(0.48, 0.76, 1.18);
+        vec3 bridgeCol = mix(bridgeDeepIce, bridgeThreadGlow, fineThreadPeak * (isSheath ? 0.50 : 0.90));
+        vec3 col = mix(hubGoldWhite, bridgeCol, smoothstep(0.12, 0.74, midMask));
 
         float dist = length(cameraPosition - vWorldPos);
         float distAtten = smoothstep(285.0, 80.0, dist) * smoothstep(5.0, 16.0, dist);
         float originClear = 1.0 - smoothstep(16.0, 4.5, length(vWorldPos)) * uResolve * 0.92;
 
         float baseAlpha = isSheath
-          ? (0.11 + 0.09 * prom)
-          : (0.31 + 0.19 * prom);
+          ? (0.125 + 0.090 * prom)
+          : (0.34 + 0.21 * prom) * (0.88 + 0.52 * fineThreadPeak);
 
-        float alpha = volProfile * wisps * baseAlpha * distAtten * originClear;
+        float alpha = volProfile * gossamerOpacity * baseAlpha * distAtten * originClear;
+        if (alpha < 0.002) discard;
         gl_FragColor = vec4(col * alpha, alpha);
       }
     `,
