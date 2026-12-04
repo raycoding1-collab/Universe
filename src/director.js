@@ -10,6 +10,12 @@ import {
   getActAtTime,
 } from './config.js';
 import {
+  getTransitionAtTime,
+  getGlobalFlightState,
+  DUAL_SCENE_TRANSITION_FRAG,
+  SHUTTER_ACCUM_FRAG,
+} from './transitions.js';
+import {
   FULLSCREEN_VERT,
   BRIGHT_PASS_FRAG,
   BLUR_FRAG,
@@ -31,33 +37,6 @@ const ACT_FACTORIES = [
   createAct5,
   createAct6,
 ];
-
-// Inline linear-HDR optical match-dissolve shader for Act I -> Act II crossfade
-const HDR_CROSSFADE_FRAG = /* glsl */ `
-uniform sampler2D uTexA;
-uniform sampler2D uTexB;
-uniform float uMix;
-
-varying vec2 vUv;
-
-void main() {
-  vec3 colA = max(texture2D(uTexA, vUv).rgb, vec3(0.0));
-  vec3 colB = max(texture2D(uTexB, vUv).rgb, vec3(0.0));
-  // Perceptual equal-luminance cross-envelope in linear HDR space:
-  // exact 1.0/0.0 endpoints (zero seam at 12.8s & 14.3s) and zero midpoint dip
-  float m = clamp(uMix, 0.0, 1.0);
-  float c = cos(m * 1.57079633);
-  float s = sin(m * 1.57079633);
-  float wA = pow(max(c, 0.0), 1.42);
-  float wB = pow(max(s, 0.0), 1.42);
-  vec3 blended = colA * wA + colB * wB;
-  gl_FragColor = vec4(blended, 1.0);
-}
-`;
-
-// Optical match-dissolve window between Act I (0..14s) and Act II (14..30s)
-const DISSOLVE_12_START = 12.8;
-const DISSOLVE_12_END = 14.3;
 
 export class UniverseDirector {
   constructor(canvas, options = {}) {
@@ -82,6 +61,7 @@ export class UniverseDirector {
     this.sceneTarget = null;
     this.sceneTargetB = null;
     this.sceneBlendTarget = null;
+    this.shutterAccumTarget = null;
     this.brightBloomTarget = null;
     this.blurA = null;
     this.blurB = null;
@@ -94,7 +74,8 @@ export class UniverseDirector {
     this.postCamera = null;
     this.postQuad = null;
     this.postQuadGeo = null;
-    this.crossfadeMat = null;
+    this.transitionMat = null;
+    this.shutterAccumMat = null;
     this.brightBloomMat = null;
     this.blurMat = null;
     this.brightStreakMat = null;
@@ -109,6 +90,8 @@ export class UniverseDirector {
     this._stateA = this._createDefaultDirectorState();
     this._stateB = this._createDefaultDirectorState();
     this._finalState = this._createDefaultDirectorState();
+    this._subState = this._createDefaultDirectorState();
+    this._accumState = this._createDefaultDirectorState();
 
     this._onContextLost = (ev) => {
       ev.preventDefault();
@@ -131,10 +114,16 @@ export class UniverseDirector {
       resolution: this._resolutionVec,
       aspect: this.width / Math.max(1, this.height),
       globalTime: 0.0,
+      suppressInterActFade: true,
+      allowExtrapolate: false,
+      sharedStarQuat: null,
+      starSyncWeight: 0.0,
+      flightMomentum: 1.0,
+      starScreenUv: { x: 0.5, y: 0.5 },
     };
   }
 
-  _resetDirectorState(state, t) {
+  _resetDirectorState(state, t, flight = null, allowExtrapolate = false) {
     state.exposureOffset = 0.0;
     state.bloomStrength = 0.35;
     state.streakStrength = 0.22;
@@ -148,7 +137,44 @@ export class UniverseDirector {
     state.resolution = this._resolutionVec;
     state.aspect = this.width / Math.max(1, this.height);
     state.globalTime = t;
+    state.suppressInterActFade = true;
+    state.allowExtrapolate = allowExtrapolate;
+    state.sharedStarQuat = flight ? flight.sharedStarQuat : null;
+    state.starSyncWeight = flight ? flight.starSyncWeight : 0.0;
+    state.flightMomentum = flight ? flight.momentum : 1.0;
+    state.starScreenUv.x = 0.5;
+    state.starScreenUv.y = 0.5;
     return state;
+  }
+
+  _zeroAccumState(state, t) {
+    state.exposureOffset = 0.0;
+    state.bloomStrength = 0.0;
+    state.streakStrength = 0.0;
+    state.chromaticAberration = 0.0;
+    state.grainStrength = 0.0;
+    state.vignetteStrength = 0.0;
+    state.dofStrength = 0.0;
+    state.dofFocusRadius = 0.0;
+    state.flareWhite = 0.0;
+    state.fadeBlack = 0.0;
+    state.resolution = this._resolutionVec;
+    state.aspect = this.width / Math.max(1, this.height);
+    state.globalTime = t;
+    return state;
+  }
+
+  _accumulateState(accum, src, weight) {
+    accum.exposureOffset += (src.exposureOffset || 0.0) * weight;
+    accum.bloomStrength += (src.bloomStrength ?? 0.35) * weight;
+    accum.streakStrength += (src.streakStrength ?? 0.22) * weight;
+    accum.chromaticAberration += (src.chromaticAberration ?? 0.78) * weight;
+    accum.grainStrength += (src.grainStrength ?? 0.025) * weight;
+    accum.vignetteStrength += (src.vignetteStrength ?? 0.52) * weight;
+    accum.dofStrength += (src.dofStrength ?? 0.0) * weight;
+    accum.dofFocusRadius += (src.dofFocusRadius ?? 0.36) * weight;
+    accum.flareWhite += (src.flareWhite ?? 0.0) * weight;
+    accum.fadeBlack += (src.fadeBlack ?? 0.0) * weight;
   }
 
   async init(qualityName = 'QA_FAST') {
@@ -243,6 +269,7 @@ export class UniverseDirector {
       this.sceneTarget,
       this.sceneTargetB,
       this.sceneBlendTarget,
+      this.shutterAccumTarget,
       this.brightBloomTarget,
       this.blurA,
       this.blurB,
@@ -256,6 +283,7 @@ export class UniverseDirector {
     this.sceneTarget = null;
     this.sceneTargetB = null;
     this.sceneBlendTarget = null;
+    this.shutterAccumTarget = null;
     this.brightBloomTarget = null;
     this.blurA = null;
     this.blurB = null;
@@ -279,6 +307,7 @@ export class UniverseDirector {
     this.sceneTarget = this._createTarget(w, h, true);
     this.sceneTargetB = this._createTarget(w, h, true);
     this.sceneBlendTarget = this._createTarget(w, h, false);
+    this.shutterAccumTarget = this._createTarget(w, h, false);
 
     this.brightBloomTarget = this._createTarget(halfW, halfH, false);
     this.blurA = this._createTarget(halfW, halfH, false);
@@ -294,14 +323,36 @@ export class UniverseDirector {
     this.postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     this.postQuadGeo = new THREE.PlaneGeometry(2, 2);
 
-    this.crossfadeMat = new THREE.ShaderMaterial({
+    this.transitionMat = new THREE.ShaderMaterial({
       vertexShader: FULLSCREEN_VERT,
-      fragmentShader: HDR_CROSSFADE_FRAG,
+      fragmentShader: DUAL_SCENE_TRANSITION_FRAG,
       uniforms: {
         uTexA: { value: null },
         uTexB: { value: null },
         uMix: { value: 0.0 },
+        uRawProgress: { value: 0.0 },
+        uType: { value: 0 },
+        uWarpCenter: { value: new THREE.Vector2(0.5, 0.5) },
+        uAspect: { value: this.width / Math.max(1, this.height) },
+        uMomentum: { value: 1.0 },
+        uTime: { value: 0.0 },
       },
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    this.shutterAccumMat = new THREE.ShaderMaterial({
+      vertexShader: FULLSCREEN_VERT,
+      fragmentShader: SHUTTER_ACCUM_FRAG,
+      uniforms: {
+        uTex: { value: null },
+        uWeight: { value: 0.25 },
+      },
+      transparent: true,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneFactor,
       depthTest: false,
       depthWrite: false,
     });
@@ -455,121 +506,116 @@ export class UniverseDirector {
   }
 
   _applySeamlessTransitions(t, state) {
-    // Act II -> Act III dark carbonaceous dust-lane wipe (29.50s -> 30.35s):
-    // Peak fadeBlack lowered to 0.38 (<= 0.42 cap) so Act II's foreground uWallFade dust cloud
-    // + director fade never crush frames below p99Luma >= 0.03 (zero all-black frames)
-    if (t >= 28.5 && t <= 31.3) {
-      const dustWipeEnv =
-        smootherstep(29.50, 29.92, t) * (1.0 - smootherstep(30.02, 30.35, t)) * 0.38;
-      state.fadeBlack = clamp(dustWipeEnv, 0.0, 0.42);
-    }
+    // HARD BANS:
+    // - ZERO full-screen white-out flashes anywhere in [0, 90s]
+    // - ZERO inter-act fades to solid black anywhere in [0.35s, 87.5s]
+    // - ONLY permitted fade to black: closing finale 87.5s -> 90.0s
+    state.flareWhite = 0.0;
 
-    // Act III -> Act IV crepuscular god-ray flare bridge right across t = 46.0s
-    if (t >= 44.8 && t <= 47.0) {
-      const bridgeFlare = Math.exp(-Math.pow((t - 46.0) / 0.28, 2)) * 0.90;
-      state.flareWhite = Math.max(state.flareWhite, bridgeFlare);
-    }
-
-    // Act IV -> Act V debris whip-occluder guard (strictly <= 0.78 so zero crushed black frames)
-    if (t >= 62.9 && t <= 64.9) {
-      const whipDip = Math.exp(-Math.pow((t - 64.0) / 0.24, 2)) * 0.78;
-      state.fadeBlack = clamp(Math.max(state.fadeBlack * 0.76, whipDip), 0.0, 0.78);
-    }
-
-    // Act V -> Act VI terrestrial umbra into total solar eclipse diamond-ring ignition:
-    // Deep umbra across 76.15..77.0s (strictly <= 0.78), lifting cleanly to 0.0 by t = 77.20s
-    // so the igniting diamond-ring crescent (77.2..80.5s) locks with the Act VI chord at 77.05s
-    if (t >= 75.5 && t <= 77.9) {
-      if (t < 77.0) {
-        const umbraIn = smootherstep(76.15, 76.92, t) * 0.78;
-        state.fadeBlack = clamp(Math.max(state.fadeBlack * 0.76, umbraIn), 0.0, 0.78);
-      } else {
-        const eclipseLift = (1.0 - smootherstep(76.96, 77.20, t)) * 0.78;
-        state.fadeBlack = clamp(Math.min(state.fadeBlack, eclipseLift), 0.0, 0.78);
-      }
-    }
-
-    // Reverent 3-second final fade to pure black (87.0s -> 90.0s)
-    if (t >= 87.0) {
-      const finaleFade = smootherstep(87.0, 89.95, t);
-      state.fadeBlack = clamp(Math.max(state.fadeBlack, finaleFade), 0.0, 1.0);
+    if (t < 0.35) {
+      // Ultra-brief gentle opening lift: starts visibly illuminated at t=0.0s (never solid black!)
+      state.fadeBlack = clamp((1.0 - smootherstep(0.0, 0.35, t)) * 0.35, 0.0, 0.35);
+    } else if (t < 87.5) {
+      state.fadeBlack = 0.0;
+    } else {
+      state.fadeBlack = smootherstep(87.5, 90.0, t);
     }
 
     return state;
   }
 
-  renderAtTime(tRaw) {
-    const t0 = performance.now();
-    const t = clamp(Number(tRaw) || 0, 0.0, DURATION);
+  /**
+   * Renders one linear HDR scene frame at exact timestamp t (either single active Act or
+   * simultaneous dual-scene overlapping transition composited in linear HDR before post-processing).
+   */
+  _renderLinearHdrScene(t, outState) {
     const actInfo = getActAtTime(t);
-    const { actIndex, act: actMeta, localT, normalizedT } = actInfo;
-
+    const flight = getGlobalFlightState(t);
+    const trans = getTransitionAtTime(t);
     const aspect = this.width / Math.max(1, this.height);
+
     this.camera.aspect = aspect;
     this.cameraB.aspect = aspect;
 
-    this.renderer.info.reset();
+    this._resetDirectorState(outState, t, flight, Boolean(trans));
 
-    let hdrSourceTexture = this.sceneTarget.texture;
-    const finalState = this._resetDirectorState(this._finalState, t);
+    let hdrTexture = this.sceneTarget.texture;
 
-    // Check Act I -> Act II optical match-dissolve window [12.8, 14.3]
-    const inDissolve12 = t > DISSOLVE_12_START && t < DISSOLVE_12_END;
+    if (trans) {
+      const actAMeta = ACTS[trans.fromAct];
+      const actBMeta = ACTS[trans.toAct];
+      const actA = this._ensureAct(trans.fromAct);
+      const actB = this._ensureAct(trans.toAct);
 
-    if (inDissolve12) {
-      const mixAlpha = smootherstep(DISSOLVE_12_START, DISSOLVE_12_END, t);
-      const act1Meta = ACTS[0];
-      const act2Meta = ACTS[1];
-
-      const act1 = this._ensureAct(0);
-      const act2 = this._ensureAct(1);
-
-      const localT1 = clamp(t - act1Meta.start, 0.0, act1Meta.duration);
-      const norm1 = clamp(localT1 / act1Meta.duration, 0.0, 1.0);
-      const state1 = this._resetDirectorState(this._stateA, t);
-      act1.update(localT1, norm1, this.camera, state1);
+      // Unclamped local timestamps allow smooth C2 velocity-tangent pre-roll (actB) and
+      // post-roll (actA) so NEITHER scene ever sits frozen or dead-hovers during the 3.5s overlap!
+      const localTA = t - actAMeta.start;
+      const normA = localTA / actAMeta.duration;
+      const stateA = this._resetDirectorState(this._stateA, t, flight, true);
+      actA.update(localTA, normA, this.camera, stateA);
 
       this.renderer.setRenderTarget(this.sceneTarget);
       this.renderer.clear(true, true, false);
-      this.renderer.render(act1.scene, this.camera);
+      this.renderer.render(actA.scene, this.camera);
 
-      // Act II opens smoothly at localT >= 0 while dissolving in from Act I's resolved proto-spiral
-      const localT2 = clamp(t - act2Meta.start, 0.0, act2Meta.duration);
-      const norm2 = clamp(localT2 / act2Meta.duration, 0.0, 1.0);
-      const state2 = this._resetDirectorState(this._stateB, t);
-      act2.update(localT2, norm2, this.cameraB, state2);
+      const localTB = t - actBMeta.start;
+      const normB = localTB / actBMeta.duration;
+      const stateB = this._resetDirectorState(this._stateB, t, flight, true);
+      actB.update(localTB, normB, this.cameraB, stateB);
 
       this.renderer.setRenderTarget(this.sceneTargetB);
       this.renderer.clear(true, true, false);
-      this.renderer.render(act2.scene, this.cameraB);
+      this.renderer.render(actB.scene, this.cameraB);
 
-      // Optical match-dissolve in linear HDR before bloom/streak/ACES
-      this.crossfadeMat.uniforms.uTexA.value = this.sceneTarget.texture;
-      this.crossfadeMat.uniforms.uTexB.value = this.sceneTargetB.texture;
-      this.crossfadeMat.uniforms.uMix.value = mixAlpha;
-      this._runPass(this.crossfadeMat, this.sceneBlendTarget);
-      hdrSourceTexture = this.sceneBlendTarget.texture;
+      // Composite both linear HDR scenes BEFORE bloom / anamorphic streak / ACES 2.0
+      const tu = this.transitionMat.uniforms;
+      tu.uTexA.value = this.sceneTarget.texture;
+      tu.uTexB.value = this.sceneTargetB.texture;
+      tu.uMix.value = trans.mix;
+      tu.uRawProgress.value = trans.rawProgress;
+      tu.uType.value = trans.type;
+      tu.uWarpCenter.value.set(stateA.starScreenUv.x, stateA.starScreenUv.y);
+      tu.uAspect.value = aspect;
+      tu.uMomentum.value = flight.momentum;
+      tu.uTime.value = t;
 
-      // Smoothly interpolate optical grading across the match-dissolve
-      finalState.exposureOffset = lerp(state1.exposureOffset, state2.exposureOffset, mixAlpha);
-      finalState.bloomStrength = lerp(state1.bloomStrength, state2.bloomStrength, mixAlpha);
-      finalState.streakStrength = lerp(state1.streakStrength, state2.streakStrength, mixAlpha);
-      finalState.dofStrength = lerp(state1.dofStrength, state2.dofStrength, mixAlpha);
-      finalState.dofFocusRadius = lerp(state1.dofFocusRadius, state2.dofFocusRadius, mixAlpha);
-      finalState.flareWhite = lerp(state1.flareWhite, state2.flareWhite, mixAlpha);
-      finalState.fadeBlack = 0.0;
+      this._runPass(this.transitionMat, this.sceneBlendTarget);
+      hdrTexture = this.sceneBlendTarget.texture;
+
+      // Smoothly interpolate optical grading parameters across the 3.5s dual-scene overlap
+      const m = trans.mix;
+      outState.exposureOffset = lerp(stateA.exposureOffset, stateB.exposureOffset, m);
+      outState.bloomStrength = lerp(stateA.bloomStrength, stateB.bloomStrength, m);
+      outState.streakStrength = lerp(stateA.streakStrength, stateB.streakStrength, m);
+      outState.chromaticAberration = lerp(stateA.chromaticAberration, stateB.chromaticAberration, m);
+      outState.grainStrength = lerp(stateA.grainStrength, stateB.grainStrength, m);
+      outState.vignetteStrength = lerp(stateA.vignetteStrength, stateB.vignetteStrength, m);
+      outState.dofStrength = lerp(stateA.dofStrength, stateB.dofStrength, m);
+      outState.dofFocusRadius = lerp(stateA.dofFocusRadius, stateB.dofFocusRadius, m);
+      outState.flareWhite = 0.0;
+      outState.fadeBlack = 0.0;
     } else {
+      const { actIndex, localT, normalizedT } = actInfo;
       const activeAct = this._ensureAct(actIndex);
-      activeAct.update(localT, normalizedT, this.camera, finalState);
+      activeAct.update(localT, normalizedT, this.camera, outState);
 
       this.renderer.setRenderTarget(this.sceneTarget);
       this.renderer.clear(true, true, false);
       this.renderer.render(activeAct.scene, this.camera);
-      hdrSourceTexture = this.sceneTarget.texture;
+      hdrTexture = this.sceneTarget.texture;
     }
 
-    this._applySeamlessTransitions(t, finalState);
+    this._applySeamlessTransitions(t, outState);
+    return { hdrTexture, actInfo, transition: trans };
+  }
 
+  /**
+   * Executes the locked Wave 5 multi-pass HDR cinema post-processing stack ONCE:
+   * Pass 2-3: Soft-knee bloom extraction + 2x separable Gaussian blur
+   * Pass 4-5: High-threshold horizontal Panavision anamorphic streak
+   * Pass 6:   ACES 2.0 RRT+ODT + corner CA + subtle edge DoF + vignette + 2.5% film grain
+   */
+  _runPostProcess(hdrSourceTexture, finalState, t, actMeta) {
     // --- Pass 2: Bright-pass extraction for Bloom (threshold 1.5, half-res) ---
     this.brightBloomMat.uniforms.uTex.value = hdrSourceTexture;
     this.brightBloomMat.uniforms.uThreshold.value = 1.5;
@@ -636,6 +682,20 @@ export class UniverseDirector {
     cu.uDofFocusRadius.value = clamp(finalState.dofFocusRadius ?? 0.36, 0.05, 1.0);
 
     this._runPass(this.compositeMat, null);
+    return totalExposure;
+  }
+
+  renderAtTime(tRaw) {
+    const t0 = performance.now();
+    const t = clamp(Number(tRaw) || 0, 0.0, DURATION);
+
+    this.renderer.info.reset();
+    this.renderer.autoClear = true;
+
+    const { hdrTexture, actInfo, transition } = this._renderLinearHdrScene(t, this._finalState);
+    const { actIndex, act: actMeta, localT, normalizedT } = actInfo;
+
+    const totalExposure = this._runPostProcess(hdrTexture, this._finalState, t, actMeta);
 
     // Guarantee GPU/SwiftShader command completion before screenshot in capture mode
     if (this.captureMode && this.gl) {
@@ -649,6 +709,80 @@ export class UniverseDirector {
       actIndex,
       localT: Number(localT.toFixed(4)),
       normalizedT: Number(normalizedT.toFixed(4)),
+      transitionId: transition ? transition.window.id : null,
+      subframes: 1,
+      exposure: Number(totalExposure.toFixed(4)),
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      renderMs,
+    };
+  }
+
+  /**
+   * 180-degree cinema shutter linear-HDR subframe accumulation BEFORE bloom / anamorphic streaks / ACES 2.0.
+   * Integrates `subframes` evenly distributed samples across [t, t + 0.5 / fps] in linear HDR space.
+   */
+  renderShutterFrame(tRaw, subframes = 4, fps = 24) {
+    const nSub = Math.max(1, Math.round(Number(subframes) || 1));
+    if (nSub <= 1) {
+      return this.renderAtTime(tRaw);
+    }
+
+    const t0 = performance.now();
+    const baseT = clamp(Number(tRaw) || 0, 0.0, DURATION);
+    const baseActInfo = getActAtTime(baseT);
+    const baseTrans = getTransitionAtTime(baseT);
+    const shutterDuration = 0.5 / Math.max(1, Number(fps) || 24);
+    const weight = 1.0 / nSub;
+
+    this.renderer.info.reset();
+    this.renderer.autoClear = true;
+
+    // Clear linear-HDR shutter accumulation buffer to exact black ONCE
+    this.renderer.setRenderTarget(this.shutterAccumTarget);
+    this.renderer.setClearColor(0x000000, 1);
+    this.renderer.clear(true, false, false);
+
+    const accumState = this._zeroAccumState(this._accumState, baseT);
+
+    for (let k = 0; k < nSub; k++) {
+      const tk = clamp(baseT + ((k + 0.5) * shutterDuration) / nSub, 0.0, DURATION);
+
+      // Render linear HDR subframe cleanly with autoClear enabled
+      this.renderer.autoClear = true;
+      const { hdrTexture } = this._renderLinearHdrScene(tk, this._subState);
+
+      // Additively accumulate (1 / nSub) of linear HDR subframe into shutterAccumTarget
+      this.renderer.autoClear = false;
+      this.shutterAccumMat.uniforms.uTex.value = hdrTexture;
+      this.shutterAccumMat.uniforms.uWeight.value = weight;
+      this._runPass(this.shutterAccumMat, this.shutterAccumTarget);
+
+      this._accumulateState(accumState, this._subState, weight);
+    }
+
+    // Restore standard autoClear and run bloom + anamorphic streaks + ACES 2.0 ONCE
+    this.renderer.autoClear = true;
+    const totalExposure = this._runPostProcess(
+      this.shutterAccumTarget.texture,
+      accumState,
+      baseT,
+      baseActInfo.act
+    );
+
+    if (this.captureMode && this.gl) {
+      this.gl.finish();
+    }
+
+    const renderMs = Number((performance.now() - t0).toFixed(2));
+    return {
+      t: Number(baseT.toFixed(4)),
+      actId: baseActInfo.act.id,
+      actIndex: baseActInfo.actIndex,
+      localT: Number(baseActInfo.localT.toFixed(4)),
+      normalizedT: Number(baseActInfo.normalizedT.toFixed(4)),
+      transitionId: baseTrans ? baseTrans.window.id : null,
+      subframes: nSub,
       exposure: Number(totalExposure.toFixed(4)),
       drawCalls: this.renderer.info.render.calls,
       triangles: this.renderer.info.render.triangles,
@@ -665,7 +799,8 @@ export class UniverseDirector {
     this._disposeRenderTargets();
 
     const mats = [
-      this.crossfadeMat,
+      this.transitionMat,
+      this.shutterAccumMat,
       this.brightBloomMat,
       this.blurMat,
       this.brightStreakMat,

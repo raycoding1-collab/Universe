@@ -10,6 +10,7 @@ import {
 } from '../config.js';
 import { GLSL_MATH, GLSL_NOISE, GLSL_VOLUMETRIC } from '../shaders/common.glsl.js';
 import { createDeepStarfield } from '../shaders/starfield.glsl.js';
+import { applySharedStarfieldSync } from '../transitions.js';
 
 // ---------------------------------------------------------------------------
 // Act V — Genesis of Worlds (01:04–01:17, 100mm shallow DoF, vFov 11.0° → 10.2°)
@@ -1453,8 +1454,11 @@ export function createAct5() {
     disposables.push(terraAtmoGeo, terraAtmoMat);
   }
 
+  const _limbVec = new THREE.Vector3();
+
   function update(localT, normalizedT, camera, directorState) {
     const u = clamp(normalizedT, 0.0, 1.0);
+    const uRig = directorState?.allowExtrapolate ? normalizedT : u;
 
     // 100mm telephoto shallow DoF lens: vFov 11.0° → 10.2°
     const targetFov = lerp(11.0, 10.2, smootherstep(0.0, 1.0, u));
@@ -1464,7 +1468,24 @@ export function createAct5() {
     camera.updateProjectionMatrix();
 
     if (cameraRig) {
-      cameraRig.applyToCamera(camera, u, targetFov);
+      if (uRig <= 1.0) {
+        cameraRig.applyToCamera(camera, uRig, targetFov);
+      } else {
+        // Safe orbital limb-sweep post-roll past u=1.0: continue leftward orbital glide
+        // strictly outside TERRA_RADIUS + 2.4 so camera never clips inside the shadowed planet!
+        cameraRig.applyToCamera(camera, 1.0, targetFov);
+        const excess = Math.min(uRig - 1.0, 0.16);
+        const sweepAngle = excess * 1.45;
+        _limbVec.subVectors(camera.position, TERRA_POS);
+        const rOrbit = Math.max(_limbVec.length(), TERRA_RADIUS + 2.4);
+        const cs = Math.cos(sweepAngle);
+        const sn = Math.sin(sweepAngle);
+        const rx = _limbVec.x * cs - _limbVec.z * sn;
+        const rz = _limbVec.x * sn + _limbVec.z * cs;
+        _limbVec.set(rx, _limbVec.y + excess * 1.8, rz).normalize().multiplyScalar(rOrbit + excess * 6.0);
+        camera.position.copy(TERRA_POS).add(_limbVec);
+        camera.updateMatrixWorld(true);
+      }
     }
 
     // Subtle majestic rotation of the ringed gas giant
@@ -1485,18 +1506,20 @@ export function createAct5() {
     if (iceMoteMat) iceMoteMat.uniforms.uTime.value = localT;
     if (starfield && starfield.userData.uniforms) {
       starfield.userData.uniforms.uTime.value = localT;
+      applySharedStarfieldSync(starfield, directorState);
     }
 
-    // Director grading & Act IV→V whip-reveal / Act V→VI umbra transition
+    // Director grading & Act IV→V whip-reveal / Act V→VI orbital horizon transition
     const enterBlack = 1.0 - smootherstep(0.0, 0.065, u);
     const exitUmbraBlack = smootherstep(0.89, 0.992, u);
+    const suppressBlackout = Boolean(directorState?.suppressInterActFade);
 
-    directorState.exposureOffset = lerp(-0.08, 0.08, u) - exitUmbraBlack * 0.45;
+    directorState.exposureOffset = lerp(-0.08, 0.08, u) - (suppressBlackout ? 0.0 : exitUmbraBlack * 0.45);
     directorState.bloomStrength = 0.50;
     directorState.streakStrength = 0.44 * (1.0 - smootherstep(0.80, 0.94, u));
     directorState.dofStrength = 0.22;
     directorState.flareWhite = 0.0;
-    directorState.fadeBlack = Math.max(enterBlack, exitUmbraBlack);
+    directorState.fadeBlack = suppressBlackout ? 0.0 : Math.max(enterBlack, exitUmbraBlack);
   }
 
   function dispose() {

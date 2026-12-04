@@ -630,6 +630,7 @@ export function createAct4() {
 
   function update(localT, normalizedT, camera, directorState) {
     const u = clamp(normalizedT, 0.0, 1.0);
+    const uRig = directorState?.allowExtrapolate ? normalizedT : u;
 
     // 85mm telephoto lens slowly tightening: vFov 12.5° → 11.2°
     const targetFov = lerp(12.5, 11.2, smootherstep(0.0, 1.0, u));
@@ -639,7 +640,7 @@ export function createAct4() {
     camera.updateProjectionMatrix();
 
     if (cameraRig) {
-      cameraRig.applyToCamera(camera, u, targetFov);
+      cameraRig.applyToCamera(camera, uRig, targetFov);
     } else {
       camera.updateMatrixWorld(true);
     }
@@ -682,25 +683,29 @@ export function createAct4() {
       debrisMat.uniforms.uRecedeLimbPos.value.copy(recedeLimbPos);
     }
 
-    // Act IV → V physical boulder whip-occluder sweeping across lens during u ∈ [0.91, 1.0]
+    // Act IV → V backlit hero boulder sweeping across lens during u ∈ [0.88, 1.03]
     if (whipMesh && whipMat) {
-      if (u >= 0.91) {
-        const w = clamp((u - 0.91) / 0.09, 0.0, 1.0);
+      const suppressBlackout = Boolean(directorState?.suppressInterActFade);
+      const whipStart = suppressBlackout ? 0.87 : 0.91;
+      if (uRig >= whipStart) {
+        const w = clamp((uRig - whipStart) / (suppressBlackout ? 0.16 : 0.09), 0.0, 1.0);
         const ease = smootherstep(0.0, 1.0, w);
         whipMesh.visible = true;
 
-        const dist = lerp(4.8, 1.85, ease);
-        const sweepX = lerp(2.15, -0.18, ease);
-        const sweepY = lerp(-0.20, 0.02, ease);
+        // In unbroken single-take mode, keep boulder slightly off-center in brisk lower-periphery
+        // parallax so streaming backlit debris passes the lens without ever blacking out 100% of frame!
+        const dist = suppressBlackout ? lerp(7.4, 4.4, ease) : lerp(4.8, 1.85, ease);
+        const sweepX = suppressBlackout ? lerp(2.75, -2.55, ease) : lerp(2.15, -0.18, ease);
+        const sweepY = suppressBlackout ? lerp(-0.52, -0.34, ease) : lerp(-0.20, 0.02, ease);
         whipMesh.position
           .copy(camera.position)
           .addScaledVector(camForward, dist)
           .addScaledVector(camRight, sweepX)
           .addScaledVector(camUp, sweepY);
 
-        const whipScale = lerp(0.95, 1.50, ease);
+        const whipScale = suppressBlackout ? lerp(0.42, 0.58, ease) : lerp(0.95, 1.50, ease);
         whipMesh.scale.setScalar(whipScale);
-        whipMesh.rotation.set(0.4 + w * 0.55, -0.7 + w * 0.95, 0.25 - w * 0.35);
+        whipMesh.rotation.set(0.4 + w * 0.65, -0.7 + w * 1.15, 0.25 - w * 0.45);
 
         whipMat.uniforms.uApproachLimbPos.value.copy(approachLimbPos);
         whipMat.uniforms.uRecedeLimbPos.value.copy(recedeLimbPos);
@@ -719,10 +724,13 @@ export function createAct4() {
     directorState.bloomStrength = 0.58;
     directorState.streakStrength = 0.46 * (0.65 + 0.35 * limbWave);
     directorState.dofStrength = 0.14;
-    // Incoming flare decay from Act III supernova/transition
-    directorState.flareWhite = (1.0 - smootherstep(0.0, 0.08, u)) * 0.85;
-    // Razor-crisp whip-wipe fade to pure black at end of Act IV into Act V
-    directorState.fadeBlack = smootherstep(0.94, 0.995, u);
+    if (directorState.suppressInterActFade) {
+      directorState.flareWhite = 0.0;
+      directorState.fadeBlack = 0.0;
+    } else {
+      directorState.flareWhite = (1.0 - smootherstep(0.0, 0.08, u)) * 0.85;
+      directorState.fadeBlack = smootherstep(0.94, 0.995, u);
+    }
   }
 
   function dispose() {

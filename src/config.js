@@ -240,6 +240,8 @@ export class CatmullRomCameraRig {
 
     this._pos = new THREE.Vector3();
     this._target = new THREE.Vector3();
+    this._tmpA = new THREE.Vector3();
+    this._tmpB = new THREE.Vector3();
     this._forward = new THREE.Vector3();
     this._negForward = new THREE.Vector3();
     this._right = new THREE.Vector3();
@@ -249,9 +251,46 @@ export class CatmullRomCameraRig {
     this._worldUp = new THREE.Vector3(0, 1, 0);
     this._fallbackUp = new THREE.Vector3(0, 0, 1);
     this._rotMat = new THREE.Matrix4();
+
+    // Precompute exact boundary tangents (d/du at u=0 and u=1) for C2-smooth pre-roll / post-roll
+    const eps = 0.01;
+    this._posStart = this.posCurve.getPoint(0.0, new THREE.Vector3());
+    this._posStartVel = this.posCurve.getPoint(eps, new THREE.Vector3()).sub(this._posStart).divideScalar(eps);
+    this._posEnd = this.posCurve.getPoint(1.0, new THREE.Vector3());
+    this._posEndVel = this._posEnd.clone().sub(this.posCurve.getPoint(1.0 - eps, new THREE.Vector3())).divideScalar(eps);
+
+    this._tgtStart = this.targetCurve.getPoint(0.0, new THREE.Vector3());
+    this._tgtStartVel = this.targetCurve.getPoint(eps, new THREE.Vector3()).sub(this._tgtStart).divideScalar(eps);
+    this._tgtEnd = this.targetCurve.getPoint(1.0, new THREE.Vector3());
+    this._tgtEndVel = this._tgtEnd.clone().sub(this.targetCurve.getPoint(1.0 - eps, new THREE.Vector3())).divideScalar(eps);
+
+    this._rollStart = this.rollPoints ? sampleScalarCatmullRom(this.rollPoints, 0.0) : 0.0;
+    this._rollStartVel = this.rollPoints
+      ? (sampleScalarCatmullRom(this.rollPoints, eps) - this._rollStart) / eps
+      : 0.0;
+    this._rollEnd = this.rollPoints ? sampleScalarCatmullRom(this.rollPoints, 1.0) : 0.0;
+    this._rollEndVel = this.rollPoints
+      ? (this._rollEnd - sampleScalarCatmullRom(this.rollPoints, 1.0 - eps)) / eps
+      : 0.0;
   }
 
   sample(u, outPos = new THREE.Vector3(), outTarget = new THREE.Vector3()) {
+    if (u < 0.0) {
+      // C2-smooth pre-roll along exact initial velocity tangent (d/du = 1, d2/du2 = 0 at u = 0)
+      const du = -0.32 * Math.tanh(-u / 0.32);
+      outPos.copy(this._posStart).addScaledVector(this._posStartVel, du);
+      outTarget.copy(this._tgtStart).addScaledVector(this._tgtStartVel, du);
+      const roll = this._rollStart + this._rollStartVel * du;
+      return { position: outPos, target: outTarget, roll };
+    }
+    if (u > 1.0) {
+      // C2-smooth post-roll along exact exit velocity tangent (d/du = 1, d2/du2 = 0 at u = 1)
+      const du = 0.28 * Math.tanh((u - 1.0) / 0.28);
+      outPos.copy(this._posEnd).addScaledVector(this._posEndVel, du);
+      outTarget.copy(this._tgtEnd).addScaledVector(this._tgtEndVel, du);
+      const roll = this._rollEnd + this._rollEndVel * du;
+      return { position: outPos, target: outTarget, roll };
+    }
     const t = clamp(u, 0.0, 1.0);
     this.posCurve.getPoint(t, outPos);
     this.targetCurve.getPoint(t, outTarget);

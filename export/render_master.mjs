@@ -36,7 +36,9 @@ function parseArgs(argv) {
     quality: 'FINAL_4K',
     workers: 2,
     codec: 'h265',
+    crf: 14,
     preset: 'medium',
+    shutterSubframes: 1,
     maxSeconds: 0,
     out: path.join(ROOT, 'dist', 'universe_master_4k.mp4'),
     audioOut: path.join(ROOT, 'dist', 'soundtrack_48k_24bit.wav'),
@@ -60,7 +62,9 @@ function parseArgs(argv) {
       case '--quality': args.quality = String(v); i++; break;
       case '--workers': args.workers = Math.max(1, Number(v) | 0); i++; break;
       case '--codec': args.codec = String(v).toLowerCase(); i++; break;
+      case '--crf': args.crf = Math.max(0, Math.min(51, Number(v) || 14)); i++; break;
       case '--preset': args.preset = String(v); i++; break;
+      case '--shutter-subframes': args.shutterSubframes = Math.max(1, Math.round(Number(v) || 1)); i++; break;
       case '--max-seconds': args.maxSeconds = Math.max(0, Number(v) || 0); i++; break;
       case '--out': args.out = path.resolve(ROOT, v); i++; break;
       case '--audio': args.audioOut = path.resolve(ROOT, v); i++; break;
@@ -162,7 +166,7 @@ function buildFfmpegScaleArgs(args) {
   return [];
 }
 
-function buildFfmpegCodecArgs(codec, preset = 'medium') {
+function buildFfmpegCodecArgs(codec, preset = 'medium', crf = 14) {
   if (codec === 'prores') {
     return [
       '-c:v', 'prores_ks',
@@ -178,7 +182,7 @@ function buildFfmpegCodecArgs(codec, preset = 'medium') {
   return [
     '-c:v', 'libx265',
     '-pix_fmt', 'yuv420p10le',
-    '-crf', '17',
+    '-crf', String(crf ?? 14),
     '-preset', preset || 'medium',
     '-tag:v', 'hvc1',
     '-color_primaries', 'bt709',
@@ -243,7 +247,7 @@ async function runSequentialPipe({ browser, url, args, totalFrames }) {
     '-map', '0:v:0',
     '-map', '1:a:0',
     ...buildFfmpegScaleArgs(args),
-    ...buildFfmpegCodecArgs(args.codec, args.preset),
+    ...buildFfmpegCodecArgs(args.codec, args.preset, args.crf),
     '-shortest',
     args.out,
   ];
@@ -267,9 +271,19 @@ async function runSequentialPipe({ browser, url, args, totalFrames }) {
     for (let f = 0; f < totalFrames; f++) {
       const t = args.start + f / args.fps;
       await withTimeout(
-        page.evaluate((timeSec) => window.__UNIVERSE__.seek(timeSec), t),
+        page.evaluate(
+          ({ timeSec, subframes, fps }) => {
+            if (subframes > 1 && window.__UNIVERSE__?.renderShutterFrame) {
+              return window.__UNIVERSE__.renderShutterFrame(timeSec, subframes, fps);
+            }
+            return window.__setFrameTime
+              ? window.__setFrameTime(timeSec)
+              : window.__UNIVERSE__.seek(timeSec);
+          },
+          { timeSec: t, subframes: args.shutterSubframes, fps: args.fps }
+        ),
         FRAME_TIMEOUT_MS,
-        `seek(${t.toFixed(3)}s)`
+        `renderFrame(${t.toFixed(3)}s, sub=${args.shutterSubframes})`
       );
       const pngBuffer = await page.screenshot({
         type: 'png',
@@ -410,9 +424,19 @@ async function runParallelWorkers({ browser, url, args, totalFrames }) {
 
               const t = args.start + f / args.fps;
               await withTimeout(
-                page.evaluate((timeSec) => window.__UNIVERSE__.seek(timeSec), t),
+                page.evaluate(
+                  ({ timeSec, subframes, fps }) => {
+                    if (subframes > 1 && window.__UNIVERSE__?.renderShutterFrame) {
+                      return window.__UNIVERSE__.renderShutterFrame(timeSec, subframes, fps);
+                    }
+                    return window.__setFrameTime
+                      ? window.__setFrameTime(timeSec)
+                      : window.__UNIVERSE__.seek(timeSec);
+                  },
+                  { timeSec: t, subframes: args.shutterSubframes, fps: args.fps }
+                ),
                 FRAME_TIMEOUT_MS,
-                `worker ${w} seek(frame ${f}, t=${t.toFixed(3)}s)`
+                `worker ${w} renderFrame(frame ${f}, t=${t.toFixed(3)}s, sub=${args.shutterSubframes})`
               );
               const pngBuffer = await page.screenshot({
                 type: 'png',
@@ -465,7 +489,7 @@ async function runParallelWorkers({ browser, url, args, totalFrames }) {
     '-map', '0:v:0',
     '-map', '1:a:0',
     ...buildFfmpegScaleArgs(args),
-    ...buildFfmpegCodecArgs(args.codec, args.preset),
+    ...buildFfmpegCodecArgs(args.codec, args.preset, args.crf),
     '-shortest',
     args.out,
   ];
@@ -510,7 +534,9 @@ async function main() {
     quality: args.quality,
     workers: args.workers,
     codec: args.codec,
+    crf: args.crf,
     preset: args.preset,
+    shutterSubframes: args.shutterSubframes,
     maxSeconds: args.maxSeconds,
     resume: args.resume,
     framesDir: args.framesDir || '(auto temp)',

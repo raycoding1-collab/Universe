@@ -15,6 +15,7 @@ import {
   GLSL_VOLUMETRIC,
 } from '../shaders/common.glsl.js';
 import { createDeepStarfield } from '../shaders/starfield.glsl.js';
+import { applySharedStarfieldSync } from '../transitions.js';
 
 const STAR_POS = new THREE.Vector3(-5.2, 7.6, -16.5);
 
@@ -1244,8 +1245,11 @@ export function createAct3() {
     );
   }
 
+  const _starProj = new THREE.Vector3();
+
   function update(localT, normalizedT, camera, directorState) {
     const t = clamp(normalizedT, 0, 1);
+    const uRig = directorState?.allowExtrapolate ? normalizedT : t;
 
     const fov = lerp(19.0, 17.0, smootherstep(0.0, 1.0, t));
     camera.fov = fov;
@@ -1254,12 +1258,13 @@ export function createAct3() {
     camera.updateProjectionMatrix();
 
     if (rig) {
-      rig.applyToCamera(camera, t, fov);
+      rig.applyToCamera(camera, uRig, fov);
     }
 
     if (deepStars && deepStars.userData && deepStars.userData.uniforms) {
       deepStars.userData.uniforms.uTime.value = localT;
       deepStars.userData.uniforms.uPixelRatio.value = pixelRatio;
+      applySharedStarfieldSync(deepStars, directorState);
     }
 
     if (pillarsQuad) {
@@ -1289,13 +1294,24 @@ export function createAct3() {
     }
 
     if (directorState) {
+      // Project newborn O-type star into screen UV [0,1]^2 for Transition 3 gravitational-lensing center
+      _starProj.copy(STAR_POS).project(camera);
+      if (directorState.starScreenUv) {
+        directorState.starScreenUv.x = clamp(_starProj.x * 0.5 + 0.5, 0.15, 0.85);
+        directorState.starScreenUv.y = clamp(_starProj.y * 0.5 + 0.5, 0.15, 0.85);
+      }
+
       const reveal = smootherstep(0.52, 0.95, t);
       directorState.bloomStrength = lerp(0.32, 0.54, reveal);
       directorState.streakStrength = lerp(0.12, 0.28, reveal);
       directorState.exposureOffset = 0.05;
       directorState.dofStrength = 0.0;
-      directorState.fadeBlack = 1.0 - smootherstep(0.0, 0.075, t);
-      directorState.flareWhite = smootherstep(0.94, 1.0, t) * 0.85;
+      directorState.fadeBlack = directorState.suppressInterActFade
+        ? 0.0
+        : 1.0 - smootherstep(0.0, 0.075, t);
+      directorState.flareWhite = directorState.suppressInterActFade
+        ? 0.0
+        : smootherstep(0.94, 1.0, t) * 0.85;
     }
   }
 

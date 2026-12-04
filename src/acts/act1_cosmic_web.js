@@ -14,6 +14,7 @@ import {
   GLSL_NOISE,
 } from '../shaders/common.glsl.js';
 import { createDeepStarfield } from '../shaders/starfield.glsl.js';
+import { applySharedStarfieldSync } from '../transitions.js';
 
 function sampleBlackbody(tempK) {
   const c = blackbodyRGB(tempK);
@@ -1346,6 +1347,7 @@ export function createAct1() {
 
   function update(localT, normalizedT, camera, directorState) {
     const t = clamp(normalizedT, 0, 1);
+    const uRig = directorState?.allowExtrapolate ? normalizedT : t;
 
     const fov = lerp(35.4, 32.0, smootherstep(0.0, 1.0, t));
     camera.fov = fov;
@@ -1354,7 +1356,7 @@ export function createAct1() {
     camera.updateProjectionMatrix();
 
     if (rig) {
-      rig.applyToCamera(camera, t, fov);
+      rig.applyToCamera(camera, uRig, fov);
     }
 
     const resolve = smootherstep(0.66, 1.0, t);
@@ -1364,6 +1366,7 @@ export function createAct1() {
     if (deepStars && deepStars.userData && deepStars.userData.uniforms) {
       deepStars.userData.uniforms.uTime.value = localT;
       deepStars.userData.uniforms.uPixelRatio.value = pixelRatio;
+      applySharedStarfieldSync(deepStars, directorState);
     }
 
     if (webGalaxies) {
@@ -1385,7 +1388,8 @@ export function createAct1() {
       protoSpiral.group.visible = protoReveal > 0.001;
       protoSpiral.uniforms.uTime.value = localT;
       protoSpiral.uniforms.uResolve.value = protoReveal;
-      const protoScale = lerp(0.56, 1.18, smootherstep(0.60, 1.0, t));
+      const postGrow = Math.max(0.0, uRig - 1.0) * 1.4;
+      const protoScale = lerp(0.56, 1.18, smootherstep(0.60, 1.0, t)) + postGrow;
       protoSpiral.group.scale.setScalar(protoScale);
     }
 
@@ -1399,7 +1403,9 @@ export function createAct1() {
       directorState.exposureOffset = 0.06;
       directorState.dofStrength = 0.0;
       directorState.flareWhite = 0.0;
-      directorState.fadeBlack = 1.0 - smootherstep(0.0, 0.085, t);
+      directorState.fadeBlack = directorState.suppressInterActFade
+        ? 0.0
+        : 1.0 - smootherstep(0.0, 0.085, t);
     }
   }
 

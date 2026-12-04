@@ -85,6 +85,14 @@ async function bootstrap() {
       }
       return lastTelemetry;
     },
+    renderShutterFrame(t, subframes = 4, fps = 24) {
+      currentTime = clamp(Number(t) || 0, 0, DURATION);
+      lastTelemetry = director.renderShutterFrame(currentTime, subframes, fps);
+      if (!captureMode) {
+        updateHud(currentTime);
+      }
+      return lastTelemetry;
+    },
     setSize(width, height) {
       const w = Math.max(16, Math.round(Number(width) || preset.width));
       const h = Math.max(16, Math.round(Number(height) || preset.height));
@@ -109,6 +117,7 @@ async function bootstrap() {
     director,
   };
   window.__UNIVERSE__ = api;
+  window.__setFrameTime = (t) => api.seek(t);
 
   // Build Act timeline markers & quick jump pills for interactive HUD
   const actPillButtons = [];

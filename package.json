@@ -10,7 +10,8 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "qa:capture": "node qa/capture.mjs",
     "export:audio": "node export/render_audio.mjs",
-    "export:4k": "node export/render_master.mjs"
+    "export:4k": "node export/render_master.mjs",
+    "render:4k": "node export/render_master.mjs --shutter-subframes 4"
   },
   "dependencies": {
     "three": "^0.172.0"

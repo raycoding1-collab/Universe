@@ -10,6 +10,7 @@ import {
 } from '../config.js';
 import { GLSL_MATH, GLSL_NOISE } from '../shaders/common.glsl.js';
 import { createDeepStarfield } from '../shaders/starfield.glsl.js';
+import { applySharedStarfieldSync } from '../transitions.js';
 import {
   PLANET_SURFACE_VERT,
   PLANET_SURFACE_FRAG,
@@ -641,6 +642,7 @@ export function createAct6() {
 
   function update(localT, normalizedT, camera, directorState) {
     const u = clamp(normalizedT, 0.0, 1.0);
+    const uRig = directorState?.allowExtrapolate ? normalizedT : u;
 
     // Reverent 50mm → 35mm widening pullback: vFov 17.5° → 25.0°
     const targetFov = lerp(17.5, 25.0, smootherstep(0.0, 1.0, u));
@@ -650,7 +652,7 @@ export function createAct6() {
     camera.updateProjectionMatrix();
 
     if (cameraRig) {
-      cameraRig.applyToCamera(camera, u, targetFov);
+      cameraRig.applyToCamera(camera, uRig, targetFov);
     } else {
       camera.updateMatrixWorld(true);
     }
@@ -754,19 +756,22 @@ export function createAct6() {
     }
     if (starfield && starfield.userData.uniforms) {
       starfield.userData.uniforms.uTime.value = localT;
+      applySharedStarfieldSync(starfield, directorState);
       // Physically authentic astronomical exposure: stars dim strictly to 0.14 during peak
       // solar eclipse glare (t=77.2–82.0s, frame_10) and 0.22 during bright sunlit Earth
       // crescent (t=82.0–86.5s, frame_11), lifting smoothly to 0.42 in final dark pullback (t=86.5–90.0s)!
+      // During 74.5-77.0s pre-roll (normalizedT < 0), gently keep faint background stars visible (0.26 -> 0.14).
       const crescentStarPhase = smootherstep(0.35, 0.48, u);
       const quietPullbackLift = smootherstep(0.73, 0.95, u);
       const eclipseToCrescent = lerp(0.14, 0.22, crescentStarPhase);
-      starfield.userData.uniforms.uBrightness.value = lerp(eclipseToCrescent, 0.42, quietPullbackLift);
+      const preRollLift = normalizedT < 0.0 ? clamp(-normalizedT / 0.20, 0.0, 1.0) * 0.14 : 0.0;
+      starfield.userData.uniforms.uBrightness.value = lerp(eclipseToCrescent, 0.42, quietPullbackLift) + preRollLift;
     }
 
-    // Seamless emergence from Act V umbra + slow 3.0-second fade to pure black (t = 87 → 90s)
-    // Act VI spans 77..90s (13s duration), so t = 87s corresponds to u = 10/13 ≈ 0.7692.
-    const enterBlack = 1.0 - smootherstep(0.0, 0.045, u);
-    const finaleFadeBlack = smootherstep(10.0 / 13.0, 1.0, u);
+    // Seamless emergence from Act V orbital limb sweep + closing fade strictly at t = 87.5 → 90.0s
+    // Act VI spans 77..90s (13s duration), so t = 87.5s corresponds to u = 10.5/13 ≈ 0.8077.
+    const enterBlack = directorState?.suppressInterActFade ? 0.0 : 1.0 - smootherstep(0.0, 0.045, u);
+    const finaleFadeBlack = smootherstep(10.5 / 13.0, 1.0, u);
 
     directorState.exposureOffset = lerp(0.06, -0.02, u) - diamondIgnition * 0.14;
     directorState.bloomStrength = 0.50;

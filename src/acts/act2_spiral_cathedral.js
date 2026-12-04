@@ -14,6 +14,7 @@ import {
   GLSL_NOISE,
 } from '../shaders/common.glsl.js';
 import { createDeepStarfield } from '../shaders/starfield.glsl.js';
+import { applySharedStarfieldSync } from '../transitions.js';
 
 const SPIRAL_A = 2.85;
 const SPIRAL_R0 = 5.5;
@@ -1013,8 +1014,24 @@ export function createAct2() {
     );
   }
 
+  const _divePos = new THREE.Vector3();
+  const _diveTgt = new THREE.Vector3();
+  const _diveFwd = new THREE.Vector3();
+  const _diveRight = new THREE.Vector3();
+  const _diveUp = new THREE.Vector3();
+  const _diveRolledRight = new THREE.Vector3();
+  const _diveRolledUp = new THREE.Vector3();
+  const _diveNegFwd = new THREE.Vector3();
+  const _diveRotMat = new THREE.Matrix4();
+  const _worldUp = new THREE.Vector3(0, 1, 0);
+  // Target coordinates on Arm 1's glowing ruby H-II star-forming knot & inner concave carbonaceous dust lane
+  const _hiiDiveEndPos = new THREE.Vector3(-51.5, 2.5, 17.8);
+  const _hiiDiveEndTgt = new THREE.Vector3(-43.0, 0.15, 7.6);
+  const _hiiDiveDir = new THREE.Vector3().subVectors(_hiiDiveEndTgt, _hiiDiveEndPos).normalize();
+
   function update(localT, normalizedT, camera, directorState) {
     const t = clamp(normalizedT, 0, 1);
+    const uRig = directorState?.allowExtrapolate ? normalizedT : t;
 
     const fov = lerp(25.0, 23.0, smootherstep(0.0, 1.0, t));
     camera.fov = fov;
@@ -1023,12 +1040,47 @@ export function createAct2() {
     camera.updateProjectionMatrix();
 
     if (rig) {
-      rig.applyToCamera(camera, t, fov);
+      if (uRig <= 0.78) {
+        // 100% locked Wave 5 camera framing through t = 18.0s (u=0.25) & t = 26.0s (u=0.75)
+        rig.applyToCamera(camera, uRig, fov);
+      } else {
+        // Tail (u > 0.78, t > 26.5s): steer smoothly DOWN into the glowing ruby H-II knot &
+        // dark carbonaceous dust lane along Arm 1 instead of flying off into empty outer space!
+        const uClamped = clamp(uRig, 0.0, 1.0);
+        const { position, target, roll } = rig.sample(uClamped, _divePos, _diveTgt);
+        const diveW = smootherstep(0.78, 1.0, uClamped);
+
+        position.lerp(_hiiDiveEndPos, diveW);
+        target.lerp(_hiiDiveEndTgt, diveW);
+
+        // Smooth continuous forward dive momentum during post-roll (t = 30.0..31.0s, uRig > 1.0)
+        if (uRig > 1.0) {
+          const postDist = 14.0 * Math.tanh((uRig - 1.0) / 0.18);
+          position.addScaledVector(_hiiDiveDir, postDist);
+          target.addScaledVector(_hiiDiveDir, postDist);
+        }
+
+        camera.position.copy(position);
+        _diveFwd.subVectors(target, position).normalize();
+        _diveRight.crossVectors(_diveFwd, _worldUp).normalize();
+        _diveUp.crossVectors(_diveRight, _diveFwd).normalize();
+
+        const cosR = Math.cos(roll);
+        const sinR = Math.sin(roll);
+        _diveRolledRight.copy(_diveRight).multiplyScalar(cosR).addScaledVector(_diveUp, sinR).normalize();
+        _diveRolledUp.copy(_diveUp).multiplyScalar(cosR).addScaledVector(_diveRight, -sinR).normalize();
+        _diveNegFwd.copy(_diveFwd).negate();
+        _diveRotMat.makeBasis(_diveRolledRight, _diveRolledUp, _diveNegFwd);
+        camera.quaternion.setFromRotationMatrix(_diveRotMat);
+        camera.up.copy(_diveRolledUp);
+        camera.updateMatrixWorld(true);
+      }
     }
 
     if (deepStars && deepStars.userData && deepStars.userData.uniforms) {
       deepStars.userData.uniforms.uTime.value = localT;
       deepStars.userData.uniforms.uPixelRatio.value = pixelRatio;
+      applySharedStarfieldSync(deepStars, directorState);
     }
 
     if (bulgeGlow) bulgeGlow.uniforms.uTime.value = localT;
@@ -1037,9 +1089,9 @@ export function createAct2() {
     if (dustRibbons) dustRibbons.uniforms.uTime.value = localT;
     if (dustCloudlets) dustCloudlets.uniforms.uTime.value = localT;
     if (fgDustWall) {
-      // Completely clear during t=14-24s; rises smoothly into lens ONLY during final dust-lane dive,
-      // capped at 0.84 so backlit molecular dust wisps & faint stars remain visible into Act III
-      fgDustWall.wallUniforms.uWallFade.value = smootherstep(0.68, 0.90, t) * 0.84;
+      // Completely clear during t=14-24s; rises smoothly into lens ONLY during final dust-lane dive
+      const wallPeak = directorState?.suppressInterActFade ? 0.48 : 0.84;
+      fgDustWall.wallUniforms.uWallFade.value = smootherstep(0.74, 0.94, t) * wallPeak;
     }
 
     if (directorState) {
@@ -1048,7 +1100,9 @@ export function createAct2() {
       directorState.exposureOffset = 0.08;
       directorState.dofStrength = 0.0;
       directorState.flareWhite = 0.0;
-      directorState.fadeBlack = smootherstep(0.91, 0.995, t) * 0.36;
+      directorState.fadeBlack = directorState.suppressInterActFade
+        ? 0.0
+        : smootherstep(0.91, 0.995, t) * 0.36;
     }
   }
 
