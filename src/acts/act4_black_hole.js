@@ -10,6 +10,7 @@ import {
 } from '../config.js';
 import { GLSL_MATH, GLSL_NOISE } from '../shaders/common.glsl.js';
 import { createBlackHoleMaterial } from '../shaders/blackhole.glsl.js';
+import { getTransition4CameraYaw } from '../transitions.js';
 
 // ---------------------------------------------------------------------------
 // Act IV — The Relativistic Abyss (00:46–01:04, 85mm telephoto, vFov 12.5° → 11.2°)
@@ -643,6 +644,16 @@ export function createAct4() {
       cameraRig.applyToCamera(camera, uRig, targetFov);
     } else {
       camera.updateMatrixWorld(true);
+    }
+
+    // Transition 4 hook (61.0-64.5 s only): shared rightward camera pan carries the black hole
+    // out of frame left. yawA is exactly 0 before 61.0 s, so no frame outside the window changes.
+    if (directorState?.allowExtrapolate) {
+      const { yawA } = getTransition4CameraYaw(directorState.globalTime ?? localT + 46.0);
+      if (yawA > 1e-7) {
+        camera.rotateY(-yawA);
+        camera.updateMatrixWorld(true);
+      }
     }
 
     // Extract exact orthonormal camera basis vectors from updated world matrix

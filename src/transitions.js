@@ -165,6 +165,22 @@ export function getGlobalFlightState(t) {
   };
 }
 
+// Transition 4 (Black Hole -> Gas Giant) shared camera pan: both act cameras yaw RIGHT together
+// across the window, so the black hole drifts out of frame left while the gas giant drifts in from
+// the right at the same screen speed. Exactly 0 for Act IV before 61.0 s and for Act V after 64.5 s,
+// with zero angular velocity at both window edges, so every frame outside the window is unchanged.
+const T4_PAN_YAW_RAD = THREE.MathUtils.degToRad(8.5);
+
+export function getTransition4CameraYaw(t) {
+  const win = TRANSITION_WINDOWS[3];
+  const raw = clamp(((Number(t) || 0) - win.start) / win.duration, 0.0, 1.0);
+  const s = smootherstep(0.0, 1.0, raw);
+  return {
+    yawA: T4_PAN_YAW_RAD * s, // outgoing Act IV camera: 0 -> +8.5 deg (pan right)
+    yawB: -T4_PAN_YAW_RAD * (1.0 - s), // incoming Act V camera: -8.5 deg -> 0
+  };
+}
+
 /**
  * Helper to apply subtle synchronized background starfield quaternion ONLY during
  * transition overlaps (strictly identity at all locked hero frames).
@@ -205,11 +221,14 @@ const float PI_VAL = 3.14159265359;
 const float HALF_PI = 1.57079632679;
 
 vec3 sampleSafeHDR(sampler2D tex, vec2 uv) {
-  // Smooth edge attenuation prevents any border clamp streaking during optical Z-warps
+  // In-range samples are returned untouched (an identity warp reproduces the act frame exactly,
+  // so there is no border brightness pop where a transition window opens or closes).
+  // Out-of-range samples (optical Z-warps) are mirrored back into the frame instead of clamped
+  // (no edge streaking) or blacked out (no dark border/corner wedges), with a soft fade far outside.
+  vec2 m = 1.0 - abs(1.0 - abs(uv));
   vec2 d = abs(uv - 0.5);
-  float edgeMask = smoothstep(0.505, 0.482, d.x) * smoothstep(0.505, 0.482, d.y);
-  vec2 clamped = clamp(uv, vec2(0.001), vec2(0.999));
-  return max(texture2D(tex, clamped).rgb, vec3(0.0)) * edgeMask;
+  float farMask = smoothstep(0.66, 0.56, d.x) * smoothstep(0.66, 0.56, d.y);
+  return max(texture2D(tex, clamp(m, vec2(0.0), vec2(1.0))).rgb, vec3(0.0)) * farMask;
 }
 
 float lumaHDR(vec3 c) {
@@ -409,18 +428,21 @@ void main() {
     float wB = pow(max(sin(mLocal * HALF_PI), 0.0), 1.35);
     result = colA * wA + colB * wB;
   } else if (uType == 3) {
-    // --- TRANSITION 4 (61.0-64.5s): Directional Orbital Debris & Backlit Ring-Dust Wipe ---
-    // Strict spatial matte eliminates Venn-diagram photon-ring ghosting completely:
-    // Black Hole accelerates cleanly LEFT out of frame ahead of a rushing diagonal Cassini
-    // ring-dust & icy-boulder curtain entering from screen-right, revealing the Gas Giant 100% clean!
-    float panLeftA = smoothstep(0.0, 0.92, m) * 0.44;
-    vec2 uvA = vec2(0.5 + centered.x / (1.0 + 0.14 * m) + panLeftA, 0.5 + centered.y / (1.0 + 0.12 * m));
+    // --- TRANSITION 4 (61.0-64.5s): Near-Field Ring-Debris Stream Crossing the Lens -> Cassini Giant ---
+    // Both cameras pan right together (Act IV / Act V camera hooks, getTransition4CameraYaw), so the
+    // black hole drifts out of frame left while the gas giant drifts in from the right. A dense,
+    // backlit ring-debris stream close to the lens sweeps right -> left much faster (parallax).
+    // HARD RULE: the A/B matte seam only exists underneath the fully opaque debris core
+    // (|d| < 0.07 is always inside coreAlpha == 1), so neither scene ever shows through the other.
+    // Stream sweep follows raw window progress (one smoothstep only), so it crosses the frame in ~1.2 s
+    // instead of whipping through in ~0.6 s; it is centred on the 62.75 s mid-point of the window.
+    float w = smoothstep(0.02, 0.98, clamp(uRawProgress, 0.0, 1.0));
 
-    float enterRightB = (1.0 - smoothstep(0.08, 1.0, m)) * 0.06;
-    vec2 uvB = vec2(0.5 + centered.x / (1.0 + 0.08 * (1.0 - m)) - enterRightB, 0.5 + centered.y / (1.0 + 0.08 * (1.0 - m)));
+    // Gentle extra push-in on the receding hole, gentle settle on the arriving giant (in-range samples)
+    vec2 uvA = 0.5 + centered / (1.0 + 0.06 * m);
+    vec2 uvB = 0.5 + centered / (1.0 + 0.05 * (1.0 - m));
 
-    // Subtle horizontal orbital skim on receding black hole plasma ONLY (zero boulder ghosting!)
-    vec2 skimStep = vec2(0.0020 * env * uMomentum, 0.0);
+    vec2 skimStep = vec2(0.0018 * env * uMomentum, 0.0);
     vec3 colA = (
       sampleSafeHDR(uTexA, uvA) * 0.52 +
       sampleSafeHDR(uTexA, uvA + skimStep) * 0.24 +
@@ -428,32 +450,45 @@ void main() {
     );
     vec3 colB = sampleSafeHDR(uTexB, uvB);
 
-    // Organic turbulence-feathered diagonal wipe sweeping RIGHT -> LEFT matching the Cassini ring plane
-    vec2 flowUv = vec2(vUv.x * 4.4 + m * 3.6, vUv.y * 5.0 - m * 0.55);
-    float turb = (tr_fbm(flowUv) - 0.5) * 0.26 * env;
-    float wipeCoord = (1.0 - vUv.x) * 0.88 + vUv.y * 0.22 + turb;
-    float wipeEdge = mix(-0.24, 1.34, smoothstep(0.04, 0.94, m));
+    // Organic, slowly evolving stream outline (shape does not depend on env, so it never pulses)
+    float turb = (tr_fbm(vec2(vUv.x * 2.6 + w * 1.9, vUv.y * 3.4 - w * 0.6)) - 0.5) * 0.17;
+    float coord = (1.0 - vUv.x) * 0.92 + (vUv.y - 0.5) * 0.12 + turb;
+    float edge = mix(-0.66, 1.66, w);
+    float d = coord - edge;          // d > 0: Act IV side (left), d < 0: Act V side (right)
+    float ad = abs(d);
 
-    // Strict spatial matte: colA is 0.0 everywhere behind the sweeping ring-dust front!
-    float revealB = smoothstep(wipeEdge + 0.13, wipeEdge - 0.13, wipeCoord);
+    // Narrow matte seam strictly inside the opaque core
+    float revealB = smoothstep(0.07, -0.07, d);
 
-    // Dense backlit Cassini icy ring-dust veil + rushing shallow-DoF dark parallax boulder silhouettes
-    // dressing ONLY the narrow moving wipe boundary (strictly 0 at m=0 and m=1)
-    float band = exp(-pow((wipeCoord - wipeEdge) / 0.115, 2.0)) * env;
-    float dustStreak = tr_fbm(vec2(vUv.x * 2.6 + m * 6.8, vUv.y * 14.0 - vUv.x * 3.2));
-    float dustFine = tr_fbm(vec2(vUv.x * 5.8 + m * 9.5, vUv.y * 25.0 - vUv.x * 4.6));
-    float boulderNoise = tr_fbm(vec2(vUv.x * 5.2 + m * 8.4, vUv.y * 8.5 + 1.9));
-    float boulderCore = smoothstep(0.64, 0.78, boulderNoise);
-    float boulderRim = smoothstep(0.58, 0.67, boulderNoise) * (1.0 - smoothstep(0.68, 0.78, boulderNoise));
+    // Debris density fields, streaked horizontally (motion-blurred by the fast lateral parallax)
+    float flow = w * 11.0;
+    float dens = tr_fbm(vec2(vUv.x * 2.2 + flow * 0.42, vUv.y * 9.5 + vUv.x * 1.3));
+    float dens2 = tr_fbm(vec2(vUv.x * 5.0 + flow * 0.70, vUv.y * 24.0 - vUv.x * 2.6) + vec2(dens * 0.8, 0.0));
+    float chunk = tr_fbm(vec2(vUv.x * 4.6 + flow * 0.55, vUv.y * 7.0 + 3.7));
 
-    vec3 dustCol = mix(vec3(0.62, 0.50, 0.36), vec3(0.74, 0.82, 0.94), dustFine)
-                 * (0.28 + 0.68 * dustStreak);
-    vec3 boulderCol = vec3(0.032, 0.034, 0.040) + vec3(0.75, 0.68, 0.58) * boulderRim * 0.95;
-    vec3 curtainCol = mix(dustCol, boulderCol, boulderCore * 0.82);
+    // Opaque core: exactly 1.0 for ad < 0.13 (covers the whole seam), ragged soft falloff to ~0.22
+    float coreAlpha = 1.0 - smoothstep(0.13, 0.22, ad + (dens - 0.5) * 0.05);
+    // Semi-transparent leading/trailing dust veil and tumbling boulders outside the core
+    float veil = exp(-pow(max(ad - 0.12, 0.0) / 0.12, 2.0));
+    float veilAlpha = veil * smoothstep(0.30, 0.78, dens2) * 0.55;
+    float boulderCore = smoothstep(0.66, 0.76, chunk) * veil;
+    float boulderRim = smoothstep(0.60, 0.67, chunk) * (1.0 - smoothstep(0.69, 0.76, chunk)) * veil;
 
-    float curtainAlpha = clamp(band * (0.44 + 0.40 * dustStreak + 0.42 * boulderCore), 0.0, 0.90);
-    vec3 baseMix = colA * (1.0 - revealB) + colB * revealB;
-    result = mix(baseMix, curtainCol, curtainAlpha) + dustCol * (band * 0.22);
+    // Lighting: accretion-disk glow from the left (Act IV side), the giant's sun from the right
+    float sideA = smoothstep(-0.16, 0.16, d);
+    vec3 lightCol = mix(vec3(0.95, 0.90, 0.82), vec3(1.05, 0.74, 0.46), sideA);
+    vec3 body = mix(vec3(0.018, 0.016, 0.014), vec3(0.15, 0.125, 0.10), smoothstep(0.28, 0.82, dens));
+    body += lightCol * pow(dens2, 3.2) * 0.38;                       // lit icy wisps / glints
+    float rim = smoothstep(0.07, 0.17, ad) * (1.0 - smoothstep(0.17, 0.23, ad));
+    vec3 coreCol = body + lightCol * rim * (0.22 + 0.78 * dens2) * 0.85;   // forward-scatter halo at the edges
+
+    vec3 veilCol = lightCol * (0.10 + 0.32 * dens2);
+    vec3 boulderCol = vec3(0.020, 0.019, 0.018) + lightCol * boulderRim * 0.85;
+
+    vec3 base = mix(colA, colB, revealB);
+    base = mix(base, veilCol, veilAlpha);
+    base = mix(base, boulderCol, clamp(boulderCore * 0.9 + boulderRim * 0.6, 0.0, 0.9));
+    result = mix(base, coreCol, coreAlpha);
   } else {
     // --- TRANSITION 5 (74.5-78.0s): Continuous Dark Planetary Limb Orbital Sweep -> Solar Diamond-Ring ---
     // Keep the practical planetary-limb wipe 100% intact, adding a delicate wide pre-ignition

@@ -10,7 +10,7 @@ import {
 } from '../config.js';
 import { GLSL_MATH, GLSL_NOISE, GLSL_VOLUMETRIC } from '../shaders/common.glsl.js';
 import { createDeepStarfield } from '../shaders/starfield.glsl.js';
-import { applySharedStarfieldSync } from '../transitions.js';
+import { applySharedStarfieldSync, getTransition4CameraYaw } from '../transitions.js';
 
 // ---------------------------------------------------------------------------
 // Act V — Genesis of Worlds (01:04–01:17, 100mm shallow DoF, vFov 11.0° → 10.2°)
@@ -1484,6 +1484,16 @@ export function createAct5() {
         const rz = _limbVec.x * sn + _limbVec.z * cs;
         _limbVec.set(rx, _limbVec.y + excess * 1.8, rz).normalize().multiplyScalar(rOrbit + excess * 6.0);
         camera.position.copy(TERRA_POS).add(_limbVec);
+        camera.updateMatrixWorld(true);
+      }
+    }
+
+    // Transition 4 hook (61.0-64.5 s only): the incoming camera starts yawed left and pans right
+    // into the locked Act V framing. yawB is exactly 0 from 64.5 s on, so Act V is unchanged.
+    if (directorState?.allowExtrapolate) {
+      const { yawB } = getTransition4CameraYaw(directorState.globalTime ?? localT + 64.0);
+      if (yawB < -1e-7) {
+        camera.rotateY(-yawB);
         camera.updateMatrixWorld(true);
       }
     }
