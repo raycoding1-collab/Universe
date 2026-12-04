@@ -46,6 +46,8 @@ function parseArgs(argv) {
     keepFrames: false,
     resume: false,
     framesDir: null,
+    reuseAudio: false,
+    sharedBrowser: false,
   };
 
   for (let i = 2; i < argv.length; i++) {
@@ -72,6 +74,8 @@ function parseArgs(argv) {
       case '--keep-frames': args.keepFrames = true; break;
       case '--resume': args.resume = true; break;
       case '--frames-dir': args.framesDir = path.resolve(ROOT, v); i++; break;
+      case '--reuse-audio': args.reuseAudio = true; break;
+      case '--shared-browser': args.sharedBrowser = true; break;
       default: break;
     }
   }
@@ -329,6 +333,22 @@ function isValidCompletedFrame(filePath) {
   }
 }
 
+function launchRenderBrowser(args) {
+  return chromium.launch({
+    executablePath: '/usr/bin/google-chrome',
+    headless: true,
+    args: [
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
+      '--ignore-gpu-blocklist',
+      '--no-sandbox',
+      '--disable-dev-shm-usage',
+      `--window-size=${args.renderWidth},${args.renderHeight}`,
+    ],
+  });
+}
+
 async function runParallelWorkers({ browser, url, args, totalFrames }) {
   const framesDir = args.framesDir || path.join(ROOT, 'dist', `.frames_tmp_${process.pid}`);
   fs.mkdirSync(framesDir, { recursive: true });
@@ -398,8 +418,11 @@ async function runParallelWorkers({ browser, url, args, totalFrames }) {
     for (let w = 0; w < workerCount; w++) {
       tasks.push(
         (async () => {
+          // All pages of one Chrome share a single GPU process, and SwiftShader renders on one
+          // core per GPU process. A private browser per worker lets N workers use N cores.
+          const workerBrowser = args.sharedBrowser || w === 0 ? browser : await launchRenderBrowser(args);
           const { context, page, pageErrors } = await openCapturePage(
-            browser,
+            workerBrowser,
             url,
             args.renderWidth,
             args.renderHeight
@@ -463,6 +486,9 @@ async function runParallelWorkers({ browser, url, args, totalFrames }) {
             }
           } finally {
             await context.close();
+            if (workerBrowser !== browser) {
+              await workerBrowser.close();
+            }
           }
         })()
       );
@@ -545,14 +571,18 @@ async function main() {
   });
 
   // 1. Synthesize deterministic 48kHz / 24-bit WAV soundtrack
-  console.log('[render_master] Synthesizing 48kHz/24-bit deterministic soundtrack...');
-  const audioInfo = renderAudioMaster({ out: args.audioOut, sampleRate: 48000, duration: 90.0 });
-  console.log('[render_master] Soundtrack ready:', {
-    outPath: audioInfo.outPath,
-    peakDbfs: audioInfo.metrics.peakDbfs,
-    silenceDipDbfs: audioInfo.metrics.silenceDipDbfs,
-    clippingSamples: audioInfo.metrics.clippingSamples,
-  });
+  if (args.reuseAudio && fs.existsSync(args.audioOut) && fs.statSync(args.audioOut).size > 1000000) {
+    console.log(`[render_master] Reusing existing soundtrack (--reuse-audio): ${args.audioOut}`);
+  } else {
+    console.log('[render_master] Synthesizing 48kHz/24-bit deterministic soundtrack...');
+    const audioInfo = renderAudioMaster({ out: args.audioOut, sampleRate: 48000, duration: 90.0 });
+    console.log('[render_master] Soundtrack ready:', {
+      outPath: audioInfo.outPath,
+      peakDbfs: audioInfo.metrics.peakDbfs,
+      silenceDipDbfs: audioInfo.metrics.silenceDipDbfs,
+      clippingSamples: audioInfo.metrics.clippingSamples,
+    });
+  }
 
   // 2. Build static production bundle & boot isolated vite preview server (zero HMR reload risk)
   console.log('[render_master] Building production WebGL bundle...');
@@ -566,19 +596,7 @@ async function main() {
 
   try {
     await waitForHttp(baseUrl, 30000);
-    browser = await chromium.launch({
-      executablePath: '/usr/bin/google-chrome',
-      headless: true,
-      args: [
-        '--use-gl=angle',
-        '--use-angle=swiftshader',
-        '--enable-unsafe-swiftshader',
-        '--ignore-gpu-blocklist',
-        '--no-sandbox',
-        '--disable-dev-shm-usage',
-        `--window-size=${args.renderWidth},${args.renderHeight}`,
-      ],
-    });
+    browser = await launchRenderBrowser(args);
 
     if (args.workers <= 1 && !args.resume && !args.framesDir && !(args.maxSeconds > 0)) {
       await runSequentialPipe({ browser, url: captureUrl, args, totalFrames });
