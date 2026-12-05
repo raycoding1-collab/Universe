@@ -47,39 +47,18 @@ Goal: turn the "6 connected clips" edit into ONE unbroken camera take + replace 
 | `qa/media/pass1/` | Pass 1 transition clips (5 s, 24 fps, with audio), strips, spectrogram, waveform, shutter on/off, 90 s A/V preview, telemetry |
 | `qa/media/pass2/` | Pass 2 re-renders of trans 4 and trans 5 (after fixes) + telemetry. Trans 2 and stills were NOT finished |
 
-## 4. QA status
-Pass 1 (before fixes):
-| Item | Score |
-| --- | --- |
-| Shader / hero non-regression | 10.0 PASS |
-| Trans 1 Web→Galaxy | 9.4 PASS (locked) |
-| Trans 2 Galaxy→Pillars | 7.2 FAIL (galaxy stars showed through opaque pillars — additive double exposure) |
-| Trans 3 Pillars→Black Hole | 9.7 PASS (locked) |
-| Trans 4 Black Hole→Gas Giant | 7.3 FAIL (photon ring ghosted over gas giant) |
-| Trans 5 Gas Giant→Earth | 9.2 visual, but auto-gate fail: 5 frames (75.75–75.92 s) with linear p99 luma < 0.015 |
-| 180° shutter | 9.3 PASS |
-| 3-stem soundtrack | 9.5 PASS (locked) |
+## 4. QA status — DONE (2026-12-05)
+Full results: `qa/reports/onetake_qa_pass2_3_report.md`. Every item scores at least 9.0.
+- Hero stills: pixel-identical to renders from `94be40d` (all 7). `src/shaders/*` unchanged.
+- Trans 1 9.4 · Trans 2 9.1 (Pass 1 fix confirmed) · Trans 3 9.7 · **Trans 4 9.2** (Pass 1 fix still ghosted; redone: opaque near-field debris stream over the matte seam + shared camera pan, `getTransition4CameraYaw` in act4/act5) · Trans 5 9.1 (0 black frames) · Shutter 9.3 · Audio 9.5.
+- Also fixed: 1-frame border brightness pop at every window start/end (`sampleSafeHDR`).
+- `render_master.mjs`: one Chrome per worker (about 4x faster on CPU), `--reuse-audio`, and the RGB->YUV conversion now uses BT.709. The old export used BT.601 while tagged 709.
 
-Fixes then applied in `src/transitions.js` only (author self-check, NOT independently verified yet):
-- D1 (Trans 2, `uType==1`): opaque ruby/amber H-II nebula cloud dive — Act II fully occluded by m=0.50, Pillars revealed as mist parts.
-- D2 (Trans 4, `uType==3`): directional ring-dust/debris wipe with hard spatial matte; black hole pans out left.
-- D3 (Trans 5, `uType==4`): subtle Rayleigh/eclipse corona halo inside the window; p99 now >= 0.0378.
-
-Pass 2 was interrupted (QA agent ran out of quota): trans4 + trans5 clips were rendered (in `qa/media/pass2/`) but NOT reviewed; trans2 and stills not rendered.
-
-## 5. What still needs to be done
-1. Run Pass 2 QA:
-   ```
-   npm install
-   node qa/verify_onetake.mjs --pass 2 --resume --only stills
-   node qa/verify_onetake.mjs --pass 2 --resume --only trans2
-   node qa/verify_onetake.mjs --pass 2 --resume --only trans4,trans5
-   node qa/verify_onetake.mjs --pass 2 --resume --only analyze
-   ```
-   Watch all 3 clips. Gates: no hard cuts (frameDelta > 0.14), no > 2 consecutive solid black/white frames, no ghosting, no momentum reset, every item >= 9.0/10.
-2. If anything fails, fix only in `src/transitions.js` (or act tail hooks). Never touch `src/shaders/*`.
-3. Commit, then final 4K render: `npm run render:4k` → 3840×1608, 24 fps, 2160 frames, H.265 10-bit, AAC 320k from `dist/soundtrack_48k_24bit.wav`. Check: `ffmpeg -v error -i dist/universe_master_4k.mp4 -f null -` prints nothing; ffprobe shows 2160 frames / 90.000 s.
-4. Also make a < 100 MB H.264 4K version and force-push it to orphan branch `video-4k` as `universe_master_4k.mp4` (keeps the download link working). GitHub Releases uploads did not work from the old VM (uploads.github.com 401).
+## 5. Deliverables — DONE
+- `dist/universe_master_4k.mp4` (not in git, 821 MB): H.265 Main10 yuv420p10le, 3840x1608, 24 fps, 2160 frames, 90.000 s, BT.709, AAC 320k from `dist/soundtrack_48k_24bit.wav`. `ffmpeg -v error ... -f null -` prints nothing.
+- H.264 High@5.1 4K, 90.1 MB, same specs, on orphan branch `video-4k`:
+  https://github.com/raycoding1-collab/Universe/raw/video-4k/universe_master_4k.mp4
+- Re-render: `npm run render:4k -- --workers 4 --resume --keep-frames --reuse-audio [--max-seconds 6300]` (about 2.5 h of rendering + 15 min encoding on a 4-core CPU VM).
 
 ## 6. Environment notes / gotchas
 - Old VM had no GPU: headless Chrome + SwiftShader (`--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`). 4K ran ~0.1 fps; 4 sub-frames ≈ 4× slower (would take many hours on CPU). A real GPU machine makes the 4K render practical.
