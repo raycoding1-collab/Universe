@@ -164,10 +164,17 @@ function startVitePreviewServer(port) {
 }
 
 function buildFfmpegScaleArgs(args) {
-  if (args.renderWidth !== args.width || args.renderHeight !== args.height) {
-    return ['-vf', `scale=${args.width}:${args.height}:flags=lanczos+accurate_rnd+full_chroma_int`];
-  }
-  return [];
+  // RGB PNG -> YUV must use the BT.709 matrix the stream is tagged with. Without an explicit
+  // out_color_matrix, ffmpeg 6.x converts with BT.601 coefficients, so players that honour the
+  // bt709 tag show slightly shifted saturated colours. The trailing format= pins the conversion
+  // to this scale instance (no auto-inserted scaler with default settings).
+  const pixFmt = args.codec === 'prores' ? 'yuv422p10le' : 'yuv420p10le';
+  const resize = args.renderWidth !== args.width || args.renderHeight !== args.height;
+  const size = resize ? `${args.width}:${args.height}:` : '';
+  return [
+    '-vf',
+    `scale=${size}flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range=tv,format=${pixFmt}`,
+  ];
 }
 
 function buildFfmpegCodecArgs(codec, preset = 'medium', crf = 14) {
